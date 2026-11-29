@@ -416,6 +416,15 @@ fi
 
 [ -x "./scripts/feeds" ] || { echo "[sdk] ERROR: ./scripts/feeds not found in $SDK_DIR" >&2; exit 1; }
 
+# Ensure FEED_SRC is writable by the current SDK user (docker cp preserves host UID, e.g. runner 1001 vs buildbot 1000)
+if [ ! -w "$FEED_SRC" ] || { [ -d "${FEED_SRC}/net/ctrld" ] && [ ! -w "${FEED_SRC}/net/ctrld" ]; }; then
+	WRITABLE_FEED_SRC="$(mktemp -d)"
+	trap 'rm -rf "$WRITABLE_FEED_SRC"' EXIT
+	cp -r "${FEED_SRC}/." "${WRITABLE_FEED_SRC}/"
+	chmod -R u+rwX "$WRITABLE_FEED_SRC"
+	FEED_SRC="$WRITABLE_FEED_SRC"
+fi
+
 # Apply optional version/branch overrides to the staged feed copy (never mutates repo tree)
 CTRLD_MK="${FEED_SRC}/net/ctrld/Makefile"
 if [ -f "$CTRLD_MK" ]; then
