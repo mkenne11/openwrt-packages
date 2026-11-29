@@ -394,8 +394,24 @@ cd "$SDK_DIR"
 
 # OpenWrt 24.10+ / 25.12 Docker SDK containers start lean and fetch the SDK via setup.sh
 if [ ! -d "./scripts" ] && [ -x "./setup.sh" ]; then
-	echo "[sdk] Running ./setup.sh to initialize OpenWrt 25.12 SDK..."
-	./setup.sh
+	setup_max_attempts=5
+	setup_attempt=1
+	while true; do
+		echo "[sdk] Running ./setup.sh to initialize OpenWrt 25.12 SDK (attempt ${setup_attempt}/${setup_max_attempts})..."
+		if ./setup.sh; then
+			break
+		fi
+		setup_rc=$?
+		if [ "$setup_attempt" -ge "$setup_max_attempts" ]; then
+			echo "[sdk] ERROR: ./setup.sh failed after ${setup_max_attempts} attempts (exit code ${setup_rc})" >&2
+			exit "$setup_rc"
+		fi
+		setup_delay=$((setup_attempt * 10))
+		echo "[sdk] WARNING: ./setup.sh failed (exit code ${setup_rc}); retrying in ${setup_delay}s..." >&2
+		rm -f ./openwrt-sdk-*.tar.* ./sha256sums ./sha256sums.asc
+		sleep "$setup_delay"
+		setup_attempt=$((setup_attempt + 1))
+	done
 fi
 
 [ -x "./scripts/feeds" ] || { echo "[sdk] ERROR: ./scripts/feeds not found in $SDK_DIR" >&2; exit 1; }
