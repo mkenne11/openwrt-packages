@@ -6,7 +6,7 @@
 ## Packaging Constraints
 - All network services must ship **disabled by default** (`option enabled '0'`).
 - Every package `Makefile` must include an `SPDX-License-Identifier` header and a pinned `PKG_HASH` / `PKG_MIRROR_HASH`.
-- Bump `PKG_RELEASE` whenever packaged files change.
+- Always publish packages as `<version>-r1` (`PKG_RELEASE:=1`), overwriting any existing `<version>-r1` package on rebuild.
 
 ## Security & Hygiene
 - Never commit `keys/private-key.pem`, `.agents/plugins/github/mcp_config.json`, or personal email addresses (use `MJ <12181805+mkenne11@users.noreply.github.com>`).

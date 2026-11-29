@@ -16,7 +16,7 @@ DOCKER_TAG_SUFFIX="openwrt-25.12"
 DOCKER_IMAGE=""
 CTRLD_VERSION=""
 CTRLD_BRANCH=""
-PKG_RELEASE=""
+PKG_RELEASE="1"
 SIGN_KEY=""
 GENERATE_KEY=0
 REQUIRE_SIGNING=0
@@ -50,9 +50,9 @@ Options:
       --registry <registry>        Container registry for openwrt/sdk (default: ghcr.io)
       --docker-tag <suffix>        Docker SDK branch/release suffix (default: openwrt-25.12)
       --image <image>              Full Docker image override (ignores --registry/--docker-tag)
-  -v, --ctrld-version <ver>        Override ctrld PKG_VERSION (e.g. 1.5.11)
+  -v, --ctrld-version <ver>        Override ctrld PKG_VERSION (default: latest; 'pinned' uses Makefile)
       --ctrld-branch <ref>         Build ctrld from a git branch/tag/commit instead of release tarball
-      --pkg-release <num>          Override OpenWrt PKG_RELEASE (e.g. 1)
+      --pkg-release <num>          Override OpenWrt PKG_RELEASE (default: 1)
       --sign-key <path>            ECDSA P-256 private key (.pem) to sign .apk and packages.adb
                                    (defaults to APK_SIGNING_PRIVATE_KEY env var when set)
       --generate-key               Generate keys/{private,public}-key.pem if missing and sign
@@ -105,6 +105,23 @@ discover_feed_packages() {
 		-not -path "${REPO_ROOT}/public/*" \
 		-not -path "${REPO_ROOT}/scripts/*" \
 		-not -path "${REPO_ROOT}/keys/*" | sort)
+}
+
+resolve_latest_ctrld_version() {
+	require_cmd curl
+	local -a curl_args=(-fsSL -H "Accept: application/vnd.github+json")
+	if [ "$FORCE_IPV4" -eq 1 ]; then
+		curl_args+=(-4)
+	fi
+	local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+	if [ -n "$token" ]; then
+		curl_args+=(-H "Authorization: Bearer ${token}")
+	fi
+	local tag
+	tag="$(curl "${curl_args[@]}" "https://api.github.com/repos/Control-D-Inc/ctrld/releases/latest" \
+		| sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
+	[ -n "$tag" ] || die "Failed to determine latest release tag from github.com/Control-D-Inc/ctrld"
+	printf '%s\n' "${tag#v}"
 }
 
 while [ $# -gt 0 ]; do
@@ -247,6 +264,25 @@ else
 fi
 SELECTED_PKGS_STR="${SELECTED_PKGS[*]}"
 log "Feed '${FEED_NAME}' packages to build: ${SELECTED_PKGS_STR}"
+
+BUILD_CTRLD=0
+for pkg in "${SELECTED_PKGS[@]}"; do
+	if [ "$pkg" = "ctrld" ]; then
+		BUILD_CTRLD=1
+		break
+	fi
+done
+
+if [ "$BUILD_CTRLD" -eq 1 ] && [ -z "$CTRLD_BRANCH" ]; then
+	if [ "$CTRLD_VERSION" = "pinned" ]; then
+		CTRLD_VERSION=""
+		log "Using pinned ctrld PKG_VERSION from net/ctrld/Makefile"
+	elif [ -z "$CTRLD_VERSION" ] || [ "$CTRLD_VERSION" = "latest" ]; then
+		log "Resolving latest Control-D-Inc/ctrld release tag..."
+		CTRLD_VERSION="$(resolve_latest_ctrld_version)"
+		log "Resolved latest ctrld release version: ${CTRLD_VERSION}"
+	fi
+fi
 
 CLEANUP_TMP_DIR=""
 CLEANUP_CONTAINER_ID=""

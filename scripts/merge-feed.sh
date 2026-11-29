@@ -127,7 +127,19 @@ if [ -n "$SIGN_KEY" ]; then
 		|| die "Invalid private signing key (failed openssl pkey validation)"
 fi
 
+apk_pkg_version() {
+	printf '%s\n' "$1" | sed -E 's/-r[0-9]+\.apk$//'
+}
+
 # 1. Fetch previously published APKs from the live feed URL (if available)
+shopt -s nullglob
+declare -A NEW_PKG_VERSIONS=()
+for new_apk in "${FEED_DIR}"/*.apk; do
+	new_base="$(basename -- "$new_apk")"
+	new_pv="$(apk_pkg_version "$new_base")"
+	NEW_PKG_VERSIONS["$new_pv"]="$new_base"
+done
+
 UPSTREAM_URL="${UPSTREAM_URL%/}"
 if [ -n "$UPSTREAM_URL" ]; then
 	UPSTREAM_SUMS="${TMP_DIR}/upstream.SHA256SUMS"
@@ -148,7 +160,13 @@ if [ -n "$UPSTREAM_URL" ]; then
 			esac
 
 			if [ -f "${FEED_DIR}/${fname}" ]; then
-				log "Keeping newly built ${fname} (supersedes upstream copy)"
+				log "Overwriting upstream ${fname} with newly built copy"
+				continue
+			fi
+
+			upstream_pv="$(apk_pkg_version "$fname")"
+			if [ -n "${NEW_PKG_VERSIONS[$upstream_pv]:-}" ]; then
+				log "Superseding upstream ${fname} with newly built ${NEW_PKG_VERSIONS[$upstream_pv]}"
 				continue
 			fi
 

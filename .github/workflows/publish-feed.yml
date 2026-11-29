@@ -41,6 +41,10 @@ on:
         description: "Max package versions to retain per package in feed (0 = keep all)"
         required: false
         default: "5"
+      ctrld_version:
+        description: "Control-D-Inc/ctrld release version to build ('latest' resolves newest release tag)"
+        required: false
+        default: "latest"
 
 permissions:
   contents: read
@@ -60,6 +64,7 @@ jobs:
       targets: ${{ steps.set.outputs.targets }}
       deploy_pages: ${{ steps.set.outputs.deploy_pages }}
       keep_versions: ${{ steps.set.outputs.keep_versions }}
+      ctrld_version: ${{ steps.set.outputs.ctrld_version }}
     steps:
       - id: set
         env:
@@ -68,6 +73,8 @@ jobs:
           INPUT_TARGETS: ${{ github.event.inputs.targets }}
           INPUT_DEPLOY: ${{ github.event.inputs.deploy_pages }}
           INPUT_KEEP_VERSIONS: ${{ github.event.inputs.keep_versions }}
+          INPUT_CTRLD_VERSION: ${{ github.event.inputs.ctrld_version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           SERIES="${INPUT_SERIES:-25.12}"
           if [ -z "$INPUT_SERIES" ] && [[ "${GITHUB_REF_NAME}" == openwrt-* ]]; then
@@ -84,12 +91,28 @@ jobs:
           TARGETS="${INPUT_TARGETS:-[\"mediatek/filogic\",\"mediatek/mt7622\"]}"
           DEPLOY="${INPUT_DEPLOY:-true}"
           KEEP_VERSIONS="${INPUT_KEEP_VERSIONS:-5}"
+          CTRLD_VER="${INPUT_CTRLD_VERSION:-latest}"
+          CTRLD_VER="${CTRLD_VER#v}"
+          if [ "$CTRLD_VER" = "latest" ]; then
+            TAG="$(curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              "https://api.github.com/repos/Control-D-Inc/ctrld/releases/latest" \
+              | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
+            if [ -z "$TAG" ]; then
+              echo "::error::Failed to resolve latest release tag from Control-D-Inc/ctrld"
+              exit 1
+            fi
+            CTRLD_VER="${TAG#v}"
+          fi
+          echo "Resolved Control-D-Inc/ctrld version: ${CTRLD_VER}"
 
           echo "openwrt_series=${SERIES}" >> "$GITHUB_OUTPUT"
           echo "packages=${PACKAGES}" >> "$GITHUB_OUTPUT"
           echo "targets=${TARGETS}" >> "$GITHUB_OUTPUT"
           echo "deploy_pages=${DEPLOY}" >> "$GITHUB_OUTPUT"
           echo "keep_versions=${KEEP_VERSIONS}" >> "$GITHUB_OUTPUT"
+          echo "ctrld_version=${CTRLD_VER}" >> "$GITHUB_OUTPUT"
 
   build:
     needs: prepare-matrix
@@ -106,6 +129,7 @@ jobs:
         env:
           SERIES: ${{ needs.prepare-matrix.outputs.openwrt_series }}
           PACKAGES: ${{ needs.prepare-matrix.outputs.packages }}
+          CTRLD_VERSION: ${{ needs.prepare-matrix.outputs.ctrld_version }}
           APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
         run: |
           chmod +x scripts/build-apk.sh
@@ -115,6 +139,8 @@ jobs:
             --package "${PACKAGES}" \
             --openwrt-series "${SERIES}" \
             --docker-tag "openwrt-${SERIES}" \
+            --ctrld-version "${CTRLD_VERSION}" \
+            --pkg-release 1 \
             --export-apk-bin .build/apk-host \
             --require-signing \
             --no-cache

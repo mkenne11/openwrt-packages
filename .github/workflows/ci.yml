@@ -59,12 +59,15 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Build feed packages via OpenWrt 25.12 Docker SDK
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           chmod +x scripts/build-apk.sh
           ./scripts/build-apk.sh \
             --mode docker \
             --target "${{ matrix.target }}" \
             --package all \
+            --pkg-release 1 \
             --no-cache
 
       - name: Verify generated APK v3 artifacts
