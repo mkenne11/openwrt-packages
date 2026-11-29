@@ -16,7 +16,7 @@ on:
       - "scripts/generate-pages.sh"
       - ".github/workflows/publish-feed.yml"
   schedule:
-    # Weekly rebuild every Sunday at 04:00 UTC to pick up OpenWrt SDK/ABI updates
+    # Weekly check every Sunday at 04:00 UTC to build & publish new upstream releases
     - cron: "0 4 * * 0"
   workflow_dispatch:
     inputs:
@@ -65,9 +65,21 @@ jobs:
       deploy_pages: ${{ steps.set.outputs.deploy_pages }}
       keep_versions: ${{ steps.set.outputs.keep_versions }}
       ctrld_version: ${{ steps.set.outputs.ctrld_version }}
+      should_build: ${{ steps.set.outputs.should_build }}
     steps:
+      - name: Checkout repository
+        if: github.event_name == 'schedule'
+        uses: actions/checkout@v7
+
+      - name: Configure GitHub Pages
+        id: pages
+        if: github.event_name == 'schedule'
+        uses: actions/configure-pages@v6
+
       - id: set
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
           INPUT_SERIES: ${{ github.event.inputs.openwrt_series }}
           INPUT_PACKAGES: ${{ github.event.inputs.packages }}
           INPUT_TARGETS: ${{ github.event.inputs.targets }}
@@ -107,15 +119,82 @@ jobs:
           fi
           echo "Resolved Control-D-Inc/ctrld version: ${CTRLD_VER}"
 
+          SHOULD_BUILD="true"
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            BASE_URL="${PAGES_BASE_URL%/}"
+            if [ -z "$BASE_URL" ]; then
+              echo "::warning::GitHub Pages base URL is empty; proceeding with scheduled build"
+            else
+              EXPECTED_APKS=()
+              while IFS= read -r pkg_path; do
+                [ -n "$pkg_path" ] || continue
+                mk="${pkg_path}/Makefile"
+                pkg_name="$(sed -nE 's|^PKG_NAME:=(.*)$|\1|p' "$mk" | head -n 1)"
+                [ -n "$pkg_name" ] || pkg_name="$(basename "$pkg_path")"
+                if [ "$pkg_name" = "ctrld" ]; then
+                  pkg_ver="$CTRLD_VER"
+                else
+                  pkg_ver="$(sed -nE 's|^PKG_VERSION:=(.*)$|\1|p' "$mk" | head -n 1)"
+                fi
+                if [ -n "$pkg_ver" ]; then
+                  EXPECTED_APKS+=("${pkg_name}-${pkg_ver}-r1.apk")
+                fi
+              done < <(make -s list-packages)
+
+              ARCHS=()
+              while IFS= read -r target; do
+                case "$target" in
+                  mediatek/filogic|mediatek/mt7622) arch="aarch64_cortex-a53" ;;
+                  *) arch="" ;;
+                esac
+                if [ -n "$arch" ] && [[ ! " ${ARCHS[*]} " == *" ${arch} "* ]]; then
+                  ARCHS+=("$arch")
+                fi
+              done < <(printf '%s\n' "$TARGETS" | tr -d '[]"' | tr ',' '\n')
+
+              if [ "${#EXPECTED_APKS[@]}" -gt 0 ] && [ "${#ARCHS[@]}" -gt 0 ]; then
+                ALL_PRESENT=1
+                TMP_SUMS="$(mktemp)"
+                trap 'rm -f "$TMP_SUMS"' EXIT
+                for arch in "${ARCHS[@]}"; do
+                  FEED_ARCH_URL="${BASE_URL}/${SERIES}/${arch}"
+                  HTTP_CODE="$(curl -sSL -w '%{http_code}' -o "$TMP_SUMS" "${FEED_ARCH_URL}/SHA256SUMS" || printf '000')"
+                  if [ "$HTTP_CODE" != "200" ] || [ ! -s "$TMP_SUMS" ]; then
+                    echo "No existing feed index at ${FEED_ARCH_URL}/SHA256SUMS (HTTP ${HTTP_CODE}); build required."
+                    ALL_PRESENT=0
+                    break
+                  fi
+                  for apk_name in "${EXPECTED_APKS[@]}"; do
+                    if awk -v f="$apk_name" '{ name=$2; sub(/^\*/, "", name); sub(/^\.\//, "", name); if (name == f) found=1 } END { exit !found }' "$TMP_SUMS" \
+                      && curl -fsSLI "${FEED_ARCH_URL}/${apk_name}" >/dev/null 2>&1; then
+                      echo "Already published: ${FEED_ARCH_URL}/${apk_name}"
+                    else
+                      echo "Missing in feed: ${FEED_ARCH_URL}/${apk_name}; build required."
+                      ALL_PRESENT=0
+                      break 2
+                    fi
+                  done
+                done
+
+                if [ "$ALL_PRESENT" -eq 1 ]; then
+                  SHOULD_BUILD="false"
+                  echo "::notice::All target packages (${EXPECTED_APKS[*]}) already exist in GitHub Pages feed; skipping scheduled build and publish."
+                fi
+              fi
+            fi
+          fi
+
           echo "openwrt_series=${SERIES}" >> "$GITHUB_OUTPUT"
           echo "packages=${PACKAGES}" >> "$GITHUB_OUTPUT"
           echo "targets=${TARGETS}" >> "$GITHUB_OUTPUT"
           echo "deploy_pages=${DEPLOY}" >> "$GITHUB_OUTPUT"
           echo "keep_versions=${KEEP_VERSIONS}" >> "$GITHUB_OUTPUT"
           echo "ctrld_version=${CTRLD_VER}" >> "$GITHUB_OUTPUT"
+          echo "should_build=${SHOULD_BUILD}" >> "$GITHUB_OUTPUT"
 
   build:
     needs: prepare-matrix
+    if: needs.prepare-matrix.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -169,7 +248,7 @@ jobs:
 
   publish:
     needs: [prepare-matrix, build]
-    if: needs.prepare-matrix.outputs.deploy_pages == 'true'
+    if: needs.prepare-matrix.outputs.should_build == 'true' && needs.prepare-matrix.outputs.deploy_pages == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -250,7 +329,7 @@ jobs:
 
   deploy:
     needs: [prepare-matrix, publish]
-    if: needs.prepare-matrix.outputs.deploy_pages == 'true'
+    if: needs.prepare-matrix.outputs.should_build == 'true' && needs.prepare-matrix.outputs.deploy_pages == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
