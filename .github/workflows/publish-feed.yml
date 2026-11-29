@@ -16,8 +16,8 @@ on:
       - "scripts/generate-pages.sh"
       - ".github/workflows/publish-feed.yml"
   schedule:
-    # Weekly check every Sunday at 04:00 UTC to build & publish new upstream releases
-    - cron: "0 4 * * 0"
+    # Daily check at 04:00 UTC to build & publish new upstream releases
+    - cron: "0 4 * * *"
   workflow_dispatch:
     inputs:
       openwrt_series:
