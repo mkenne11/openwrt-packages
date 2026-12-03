@@ -67,7 +67,6 @@ jobs:
             --mode docker \
             --target "${{ matrix.target }}" \
             --package all \
-            --pkg-release 1 \
             --no-cache
 
       - name: Verify generated APK v3 artifacts

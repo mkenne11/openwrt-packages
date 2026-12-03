@@ -1,5 +1,6 @@
 #!/bin/sh
-# Standalone POSIX sh installer to run directly ON an OpenWrt 25.12 router.
+# Standalone POSIX sh installer to run directly on an OpenWrt 25.12+ router.
+# Installs ctrld from a local/remote .apk or custom APK repository, then optionally configures UCI and starts the service.
 set -eu
 
 APK_SOURCE=""
@@ -14,6 +15,7 @@ FIX_DNSMASQ_CONFDIR=""
 ENABLE_SERVICE=0
 SKIP_UPDATE=0
 
+# Print CLI usage, options, and examples.
 usage() {
 	cat <<'EOF'
 Install and configure ctrld directly on an OpenWrt 25.12 router using apk.
@@ -48,15 +50,18 @@ Examples:
 EOF
 }
 
+# Print a prefixed informational message to stdout.
 log() {
 	printf '[ctrld-router-install] %s\n' "$*"
 }
 
+# Print a prefixed error message to stderr and exit with status 1.
 die() {
 	printf '[ctrld-router-install] ERROR: %s\n' "$*" >&2
 	exit 1
 }
 
+# Download an HTTP(S) URL or copy a local file to the destination path.
 fetch_to() {
 	src="$1"
 	dst="$2"
@@ -79,6 +84,7 @@ fetch_to() {
 	esac
 }
 
+# Parse CLI arguments
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--apk)
@@ -139,12 +145,14 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
+# Validate apk availability and required installation source
 command -v apk >/dev/null 2>&1 || die "'apk' command not found. This script requires OpenWrt 25.12+."
 
 if [ -z "$APK_SOURCE" ] && [ -z "$REPO_URL" ]; then
 	die "Specify either --apk <path-or-url> or --repo <packages.adb-url> (use --help for usage)"
 fi
 
+# Install optional signing key and register custom APK repository
 if [ -n "$PUB_KEY_SRC" ]; then
 	log "Installing public signing key to /etc/apk/keys/ctrld-custom.pem"
 	mkdir -p /etc/apk/keys
@@ -158,6 +166,7 @@ if [ -n "$REPO_URL" ]; then
 	printf '%s\n' "$REPO_URL" > /etc/apk/repositories.d/ctrld.list
 fi
 
+# Update APK indexes and install ctrld from direct .apk or configured repositories
 if [ "$SKIP_UPDATE" -eq 0 ]; then
 	log "Running apk update..."
 	if [ "$ALLOW_UNTRUSTED" -eq 1 ]; then
@@ -197,6 +206,7 @@ else
 	fi
 fi
 
+# Apply UCI configuration to /etc/config/ctrld if any options were requested
 if [ -n "$CD_UID" ] || [ -n "$CONFIG_PATH" ] || [ "$IFACE_SET" -eq 1 ] || [ -n "$FIX_DNSMASQ_CONFDIR" ] || [ "$ENABLE_SERVICE" -eq 1 ]; then
 	log "Updating UCI configuration (/etc/config/ctrld)..."
 	if [ -n "$CD_UID" ]; then
@@ -217,6 +227,7 @@ if [ -n "$CD_UID" ] || [ -n "$CONFIG_PATH" ] || [ "$IFACE_SET" -eq 1 ] || [ -n "
 	uci commit ctrld
 fi
 
+# Enable/restart service if requested and report final status
 if [ "$ENABLE_SERVICE" -eq 1 ]; then
 	log "Enabling and restarting ctrld service..."
 	/etc/init.d/ctrld enable

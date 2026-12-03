@@ -79,7 +79,7 @@ make menuconfig
 
 ## 3. Build Locally
 
-`scripts/build-apk.sh` registers this repository into the OpenWrt SDK via `src-link`, compiles selected (or all) feed packages, and writes architecture-indexed APK v3 outputs to `dist/<series>/<arch>/`.
+`scripts/build-apk.sh` registers this repository into the OpenWrt SDK via `src-cpy`, compiles selected (or all) feed packages, and writes architecture-indexed APK v3 outputs to `dist/<series>/<arch>/`.
 
 ### Option A: Docker OpenWrt 25.12 SDK (Recommended)
 

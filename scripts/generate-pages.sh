@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
+# Generate a 3-level static HTML index for the GitHub Pages OpenWrt APK v3 feed.
+# Produces index.html pages for OpenWrt versions, target architectures, and per-architecture package tables.
 set -euo pipefail
 
 PUBLIC_DIR=""
 
+# Print CLI usage and options.
 usage() {
 	cat <<'EOF'
 Generate a 3-level hierarchical static HTML index for the OpenWrt APK v3
@@ -20,19 +23,23 @@ Options:
 EOF
 }
 
+# Print a prefixed informational message to stdout.
 log() {
 	printf '[generate-pages] %s\n' "$*"
 }
 
+# Print a prefixed error message to stderr and exit with status 1.
 die() {
 	printf '[generate-pages] ERROR: %s\n' "$*" >&2
 	exit 1
 }
 
+# Verify a required command is available in PATH.
 require_cmd() {
 	command -v "$1" >/dev/null 2>&1 || die "Required command not found: $1"
 }
 
+# Escape HTML special characters (&, <, >, ") for safe template interpolation.
 html_escape() {
 	local s="$1"
 	s="${s//&/&amp;}"
@@ -42,6 +49,7 @@ html_escape() {
 	printf '%s' "$s"
 }
 
+# Emit the shared HTML document header and stylesheet with the given page title.
 write_html_head() {
 	local title
 	title="$(html_escape "$1")"
@@ -70,6 +78,7 @@ write_html_head() {
 HTML
 }
 
+# Emit the closing HTML document tags.
 write_html_foot() {
 	cat <<'HTML'
 </body>
@@ -77,6 +86,7 @@ write_html_foot() {
 HTML
 }
 
+# Parse CLI arguments
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--public-dir)
@@ -93,6 +103,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
+# Validate input directory and required host commands
 [ -n "$PUBLIC_DIR" ] || die "Missing required --public-dir"
 [ -d "$PUBLIC_DIR" ] || die "Public directory not found: $PUBLIC_DIR"
 PUBLIC_DIR="${PUBLIC_DIR%/}"

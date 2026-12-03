@@ -3,7 +3,6 @@ MODE ?= docker
 PACKAGE ?= all
 OPENWRT_VERSION ?= 25.12.6
 CTRLD_VERSION ?=
-CTRLD_BRANCH ?=
 SIGN_KEY ?=
 REQUIRE_SIGNING ?=
 IPV4 ?=
@@ -41,7 +40,6 @@ build:
 		--package "$(PACKAGE)" \
 		--openwrt-version "$(OPENWRT_VERSION)" \
 		$(if $(CTRLD_VERSION),--ctrld-version "$(CTRLD_VERSION)") \
-		$(if $(CTRLD_BRANCH),--ctrld-branch "$(CTRLD_BRANCH)") \
 		$(if $(SIGN_KEY),--sign-key "$(SIGN_KEY)") \
 		$(if $(REQUIRE_SIGNING),--require-signing) \
 		$(if $(IPV4),--ipv4)
@@ -54,11 +52,10 @@ build-signed:
 		--openwrt-version "$(OPENWRT_VERSION)" \
 		--generate-key \
 		$(if $(CTRLD_VERSION),--ctrld-version "$(CTRLD_VERSION)") \
-		$(if $(CTRLD_BRANCH),--ctrld-branch "$(CTRLD_BRANCH)") \
 		$(if $(IPV4),--ipv4)
 
 build-sdk:
-	$(MAKE) build MODE=sdk TARGET="$(TARGET)" PACKAGE="$(PACKAGE)" OPENWRT_VERSION="$(OPENWRT_VERSION)" CTRLD_VERSION="$(CTRLD_VERSION)" CTRLD_BRANCH="$(CTRLD_BRANCH)" SIGN_KEY="$(SIGN_KEY)" REQUIRE_SIGNING="$(REQUIRE_SIGNING)" IPV4="$(IPV4)"
+	$(MAKE) build MODE=sdk TARGET="$(TARGET)" PACKAGE="$(PACKAGE)" OPENWRT_VERSION="$(OPENWRT_VERSION)" CTRLD_VERSION="$(CTRLD_VERSION)" SIGN_KEY="$(SIGN_KEY)" REQUIRE_SIGNING="$(REQUIRE_SIGNING)" IPV4="$(IPV4)"
 
 install:
 	@test -n "$(ROUTER)" || { echo "ERROR: set ROUTER=root@192.168.1.1"; exit 1; }

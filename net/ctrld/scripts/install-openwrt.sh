@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Upload and install a built ctrld OpenWrt 25.12+ .apk package onto a router over SSH.
+# Auto-detects router architecture, verifies upload SHA-256, installs the package, and optionally applies UCI settings.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,6 +20,7 @@ FIX_DNSMASQ_CONFDIR=""
 ENABLE_SERVICE=0
 SKIP_UPDATE=0
 
+# Print CLI usage, options, and examples.
 usage() {
 	cat <<'EOF'
 Install a built ctrld OpenWrt 25.12+ .apk package onto a router over SSH.
@@ -51,19 +54,23 @@ Examples:
 EOF
 }
 
+# Print a prefixed informational message to stdout.
 log() {
 	printf '[install-openwrt] %s\n' "$*"
 }
 
+# Print a prefixed error message to stderr and exit with status 1.
 die() {
 	printf '[install-openwrt] ERROR: %s\n' "$*" >&2
 	exit 1
 }
 
+# Verify a required command is available in PATH.
 require_cmd() {
 	command -v "$1" >/dev/null 2>&1 || die "Required command not found: $1"
 }
 
+# Parse CLI arguments
 while [ $# -gt 0 ]; do
 	case "$1" in
 		-H|--host)
@@ -132,6 +139,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
+# Validate required host tools, target host, and optional input files
 require_cmd ssh
 require_cmd sha256sum
 
@@ -155,15 +163,17 @@ if [ -n "$SSH_IDENTITY" ]; then
 	SSH_OPTS+=(-i "$SSH_IDENTITY")
 fi
 
+# Safely single-quote a string for remote POSIX sh evaluation.
 sh_quote() {
 	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
+# Execute a command on the target router over SSH.
 remote_exec() {
 	ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "$@"
 }
 
-# Stream file copy over SSH stdin so it works cleanly with OpenWrt Dropbear (no sftp-server required)
+# Stream file copy over SSH stdin so it works cleanly with OpenWrt Dropbear (no sftp-server required).
 remote_copy() {
 	local local_file="$1"
 	local remote_path="$2"
@@ -176,6 +186,7 @@ remote_copy() {
 		< "$local_file"
 }
 
+# Inspect router OpenWrt release, target, and APK architecture over SSH
 log "Connecting to ${SSH_TARGET} and inspecting OpenWrt environment..."
 ROUTER_INFO="$(remote_exec '
 	if ! command -v apk >/dev/null 2>&1; then
@@ -239,6 +250,7 @@ else
 	ALLOW_UNTRUSTED=1
 fi
 
+# Upload APK to router and verify SHA-256 checksum
 APK_BASENAME="$(basename -- "$APK_PATH")"
 REMOTE_APK="/tmp/${APK_BASENAME}"
 Q_REMOTE_APK="$(sh_quote "$REMOTE_APK")"
@@ -254,6 +266,7 @@ if [ "$LOCAL_SHA" != "$REMOTE_SHA" ]; then
 fi
 log "Upload checksum verified (${LOCAL_SHA})"
 
+# Update router APK indexes and install the uploaded package
 APK_ADD_FLAGS=""
 if [ "$ALLOW_UNTRUSTED" -eq 1 ]; then
 	APK_ADD_FLAGS="--allow-untrusted"
@@ -267,6 +280,7 @@ fi
 log "Installing ${APK_BASENAME} via apk add ${APK_ADD_FLAGS}..."
 remote_exec "apk add ${APK_ADD_FLAGS} ${Q_REMOTE_APK} && rm -f ${Q_REMOTE_APK}"
 
+# Upload optional TOML config and apply UCI configuration
 if [ -n "$CONFIG_FILE" ]; then
 	log "Uploading local config ${CONFIG_FILE} to /etc/controld/ctrld.toml..."
 	remote_copy "$CONFIG_FILE" "/etc/controld/ctrld.toml" "0600"
@@ -291,6 +305,7 @@ if [ -n "$CD_UID" ] || [ "$IFACE_SET" -eq 1 ] || [ -n "$FIX_DNSMASQ_CONFDIR" ] |
 	remote_exec "$UCI_SCRIPT"
 fi
 
+# Enable/restart service if requested and verify installation status
 if [ "$ENABLE_SERVICE" -eq 1 ]; then
 	log "Enabling and restarting ctrld service..."
 	remote_exec "/etc/init.d/ctrld enable && /etc/init.d/ctrld restart"

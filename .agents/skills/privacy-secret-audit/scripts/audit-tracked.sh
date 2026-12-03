@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Audit git-tracked files and recent commit metadata for secrets, sensitive network details, and PII.
+# Redacts matched secret values and optionally exits non-zero (--strict) when findings are detected.
 set -euo pipefail
 
 INCLUDE_PLACEHOLDERS=0
@@ -6,6 +8,7 @@ STRICT=0
 COMMIT_LIMIT=20
 ALLOWED_EMAIL="12181805+mkenne11@users.noreply.github.com"
 
+# Print CLI usage and options.
 usage() {
 	cat <<'EOF'
 Audit git-tracked files and recent commit metadata for secrets, sensitive
@@ -22,6 +25,7 @@ Options:
 EOF
 }
 
+# Parse CLI arguments
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--include-placeholders)
@@ -47,6 +51,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
+# Initialize repository root and audit state
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
@@ -54,10 +59,12 @@ cd "$REPO_ROOT"
 PATHSPECS=(-- . ':!.agents/skills/privacy-secret-audit/')
 FINDINGS=0
 
+# Print a formatted audit section header.
 section() {
 	printf '\n=== %s ===\n' "$1"
 }
 
+# Increment the total category findings counter.
 record_finding() {
 	FINDINGS=$((FINDINGS + 1))
 }
@@ -182,6 +189,7 @@ else
 	printf 'Clean (all checked commits use %s).\n' "$ALLOWED_EMAIL"
 fi
 
+# Print summary and enforce --strict exit status
 printf '\nAudit complete: %d category finding(s).\n' "$FINDINGS"
 if [ "$STRICT" -eq 1 ] && [ "$FINDINGS" -gt 0 ]; then
 	exit 1

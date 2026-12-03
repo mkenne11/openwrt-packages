@@ -217,9 +217,7 @@ jobs:
             --target "${{ matrix.target }}" \
             --package "${PACKAGES}" \
             --openwrt-series "${SERIES}" \
-            --docker-tag "openwrt-${SERIES}" \
             --ctrld-version "${CTRLD_VERSION}" \
-            --pkg-release 1 \
             --export-apk-bin .build/apk-host \
             --require-signing \
             --no-cache

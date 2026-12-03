@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Merge newly built OpenWrt APK v3 packages with previously published packages from a live feed URL.
+# Verifies retained packages (SHA-256 and ECDSA), prunes old versions, and regenerates packages.adb and SHA256SUMS.
 set -euo pipefail
 
 FEED_DIR=""
@@ -8,6 +10,7 @@ KEEP_VERSIONS=5
 SIGN_KEY=""
 REQUIRE_SIGNING=0
 
+# Print CLI usage and options.
 usage() {
 	cat <<'EOF'
 Merge newly built OpenWrt APK v3 packages with previously published packages
@@ -29,19 +32,23 @@ Options:
 EOF
 }
 
+# Print a prefixed informational message to stdout.
 log() {
 	printf '[merge-feed] %s\n' "$*"
 }
 
+# Print a prefixed error message to stderr and exit with status 1.
 die() {
 	printf '[merge-feed] ERROR: %s\n' "$*" >&2
 	exit 1
 }
 
+# Verify a required command is available in PATH.
 require_cmd() {
 	command -v "$1" >/dev/null 2>&1 || die "Required command not found: $1"
 }
 
+# Parse CLI arguments
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--feed-dir)
@@ -78,6 +85,7 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
+# Validate required arguments and host dependencies
 [ -n "$FEED_DIR" ] || die "Missing required --feed-dir"
 [ -d "$FEED_DIR" ] || die "Feed directory not found: $FEED_DIR"
 [ -n "$APK_BIN" ] || die "Missing required --apk-bin"
@@ -94,7 +102,9 @@ require_cmd curl
 require_cmd sha256sum
 require_cmd sort
 
+# Create temporary workspace and register exit cleanup
 TMP_DIR="$(mktemp -d)"
+# Remove the temporary working directory on exit.
 cleanup() {
 	if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
 		rm -rf "$TMP_DIR"
@@ -102,6 +112,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Load and validate optional ECDSA signing key and derive public key for verification
 if [ -n "$SIGN_KEY" ]; then
 	[ -f "$SIGN_KEY" ] || die "Signing key not found: $SIGN_KEY"
 	SIGN_KEY="$(cd -- "$(dirname -- "$SIGN_KEY")" && pwd)/$(basename -- "$SIGN_KEY")"
@@ -127,6 +138,7 @@ if [ -n "$SIGN_KEY" ]; then
 		|| die "Invalid private signing key (failed openssl pkey validation)"
 fi
 
+# Strip the -r<release>.apk suffix to obtain the <pkg>-<version> identifier.
 apk_pkg_version() {
 	printf '%s\n' "$1" | sed -E 's/-r[0-9]+\.apk$//'
 }
