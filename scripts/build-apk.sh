@@ -4,10 +4,10 @@
 # Outputs architecture-indexed packages, optional ECDSA signatures, and SHA256SUMS to dist/<series>/<arch>/.
 set -euo pipefail
 
+# Default configuration (JOBS and VERBOSE may also be overridden via environment variables)
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 
-# Defaults (JOBS and VERBOSE may also be overridden via environment variables)
 TARGET_SPEC="mediatek/filogic"
 BUILD_MODE="docker"
 OPENWRT_VERSION="25.12.6"
@@ -173,11 +173,11 @@ resolve_packages() {
 	mapfile -t ALL_PKG_PATHS < <(discover_feed_packages)
 	[ "${#ALL_PKG_PATHS[@]}" -gt 0 ] || die "No OpenWrt packages found under ${REPO_ROOT}/<category>/<package>/Makefile"
 
-	local -a selected=()
+	SELECTED_PKGS=()
 	local p req found pkg
 	if [ "$PACKAGES_SPEC" = "all" ]; then
 		for p in "${ALL_PKG_PATHS[@]}"; do
-			selected+=("$(basename "$p")")
+			SELECTED_PKGS+=("$(basename "$p")")
 		done
 	else
 		local -a requested=()
@@ -186,7 +186,7 @@ resolve_packages() {
 			found=0
 			for p in "${ALL_PKG_PATHS[@]}"; do
 				if [ "$(basename "$p")" = "$req" ]; then
-					selected+=("$req")
+					SELECTED_PKGS+=("$req")
 					found=1
 					break
 				fi
@@ -195,10 +195,10 @@ resolve_packages() {
 		done
 	fi
 
-	SELECTED_PKGS_STR="${selected[*]}"
+	SELECTED_PKGS_STR="${SELECTED_PKGS[*]}"
 	log "Feed '${FEED_NAME}' packages to build: ${SELECTED_PKGS_STR}"
 
-	for pkg in "${selected[@]}"; do
+	for pkg in "${SELECTED_PKGS[@]}"; do
 		if [ "$pkg" = "ctrld" ]; then
 			if [ "$CTRLD_VERSION" = "pinned" ]; then
 				CTRLD_VERSION=""
@@ -259,31 +259,48 @@ setup_signing_key() {
 	fi
 }
 
-# Stage a clean copy of feed packages so the SDK never scans .build/, .git/, or dist/
+# Stage a clean copy of feed packages on the host and apply version/release overrides.
 stage_feed_dir() {
-	local dest="$1" rel_path
+	local dest="$1" rel_path pkg pkg_mk current_ver ctrld_mk
 	mkdir -p "$dest"
 	for rel_path in "${ALL_PKG_PATHS[@]}"; do
 		mkdir -p "${dest}/$(dirname "$rel_path")"
 		cp -a "${REPO_ROOT}/${rel_path}" "${dest}/${rel_path}"
 	done
+
+	ctrld_mk="${dest}/net/ctrld/Makefile"
+	if [ -n "$CTRLD_VERSION" ] && [ -f "$ctrld_mk" ]; then
+		current_ver="$(sed -nE 's|^PKG_VERSION:=(.*)$|\1|p' "$ctrld_mk" | head -n 1)"
+		log "Overriding staged ctrld PKG_VERSION=${CTRLD_VERSION}"
+		sed -i -E "s|^PKG_VERSION:=.*|PKG_VERSION:=${CTRLD_VERSION}|" "$ctrld_mk"
+		if [ "$CTRLD_VERSION" != "$current_ver" ]; then
+			log "Setting staged ctrld PKG_HASH:=skip for unpinned version override"
+			sed -i -E "s|^PKG_HASH:=.*|PKG_HASH:=skip|" "$ctrld_mk"
+		fi
+	fi
+
+	for pkg in "${SELECTED_PKGS[@]}"; do
+		pkg_mk="$(find "$dest" -mindepth 3 -maxdepth 3 -path "*/${pkg}/Makefile" | head -n 1 || true)"
+		[ -n "$pkg_mk" ] && sed -i -E 's|^PKG_RELEASE:=.*|PKG_RELEASE:=1|' "$pkg_mk"
+	done
+
 	chmod -R a+rX "$dest"
 }
 
-# Generate the inner build runner executed inside either Docker SDK or native SDK
+# Generate the inner build runner executed inside either Docker SDK or native SDK.
 generate_sdk_runner() {
 	local runner_path="$1"
 	cat <<'EOF' > "$runner_path"
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Runtime configuration supplied by the host wrapper
 SDK_DIR="${SDK_DIR:-/builder}"
 FEED_SRC="${FEED_SRC:-/tmp/openwrt-feed}"
 FEED_NAME="${FEED_NAME:-custom}"
 PACKAGES_LIST="${PACKAGES_LIST:-ctrld}"
 EXPORT_DIR="${EXPORT_DIR:-/builder/export}"
 SIGN_KEY_FILE="${SIGN_KEY_FILE:-}"
-CTRLD_VERSION="${CTRLD_VERSION:-}"
 JOBS="${JOBS:-4}"
 VERBOSE="${VERBOSE:-0}"
 
@@ -307,43 +324,15 @@ fi
 
 [ -x "./scripts/feeds" ] || { echo "[sdk] ERROR: ./scripts/feeds not found in $SDK_DIR" >&2; exit 1; }
 
-# Ensure FEED_SRC is writable by the SDK user (docker cp preserves host UID)
-if [ ! -w "$FEED_SRC" ] || { [ -d "${FEED_SRC}/net/ctrld" ] && [ ! -w "${FEED_SRC}/net/ctrld" ]; }; then
-	WRITABLE_FEED_SRC="$(mktemp -d)"
-	trap 'rm -rf "$WRITABLE_FEED_SRC"' EXIT
-	cp -r "${FEED_SRC}/." "${WRITABLE_FEED_SRC}/"
-	chmod -R u+rwX "$WRITABLE_FEED_SRC"
-	FEED_SRC="$WRITABLE_FEED_SRC"
-fi
-
 read -r -a PKGS <<< "$PACKAGES_LIST"
-
-# Apply optional ctrld version override and enforce PKG_RELEASE:=1 on the staged copy
-CTRLD_MK="${FEED_SRC}/net/ctrld/Makefile"
-if [ -n "$CTRLD_VERSION" ] && [ -f "$CTRLD_MK" ]; then
-	CURRENT_VERSION="$(sed -nE 's|^PKG_VERSION:=(.*)$|\1|p' "$CTRLD_MK" | head -n 1)"
-	echo "[sdk] Overriding ctrld PKG_VERSION=${CTRLD_VERSION}"
-	sed -i -E "s|^PKG_VERSION:=.*|PKG_VERSION:=${CTRLD_VERSION}|" "$CTRLD_MK"
-	if [ "$CTRLD_VERSION" != "$CURRENT_VERSION" ]; then
-		echo "[sdk] Setting ctrld PKG_HASH:=skip for unpinned version override"
-		sed -i -E "s|^PKG_HASH:=.*|PKG_HASH:=skip|" "$CTRLD_MK"
-	fi
-fi
-
-for pkg in "${PKGS[@]}"; do
-	pkg_mk="$(find "$FEED_SRC" -mindepth 3 -maxdepth 3 -path "*/${pkg}/Makefile" | head -n 1 || true)"
-	[ -n "$pkg_mk" ] && sed -i -E 's|^PKG_RELEASE:=.*|PKG_RELEASE:=1|' "$pkg_mk"
-done
 
 # Register staged feed via src-cpy for clean origin metadata (feeds/<name>/<pkg>)
 echo "[sdk] Registering feed '${FEED_NAME}' via src-cpy (${FEED_SRC})..."
-cp -f feeds.conf.default feeds.conf
-grep -vE "^src-(link|cpy)[[:space:]]+${FEED_NAME}[[:space:]]" feeds.conf > feeds.conf.tmp || true
-mv feeds.conf.tmp feeds.conf
+grep -vE "^src-(link|cpy)[[:space:]]+${FEED_NAME}[[:space:]]" feeds.conf.default > feeds.conf || true
 printf 'src-cpy %s %s\n' "$FEED_NAME" "$FEED_SRC" >> feeds.conf
-
 rm -rf "${SDK_DIR}/tmp/.packageinfo" "${SDK_DIR}/tmp/info"
 
+# Update feeds and install build dependencies + target packages
 echo "[sdk] Updating OpenWrt feeds and installing packages..."
 if grep -qE '^[[:space:]]*src-[^[:space:]]+[[:space:]]+base[[:space:]]' feeds.conf.default 2>/dev/null; then
 	./scripts/feeds update base packages "$FEED_NAME"
@@ -356,6 +345,7 @@ for pkg in "${PKGS[@]}"; do
 	./scripts/feeds install -f -p "$FEED_NAME" "$pkg"
 done
 
+# Configure APK v3 build and compile selected packages
 {
 	cat <<'CFG'
 CONFIG_USE_APK=y
@@ -375,7 +365,6 @@ grep -q '^CONFIG_USE_APK=y' .config || { echo "[sdk] ERROR: CONFIG_USE_APK=y is 
 
 make_opts=()
 [ "$VERBOSE" -eq 1 ] && make_opts+=(V=s)
-
 rm -rf "${SDK_DIR}"/bin/packages/*/"${FEED_NAME}"
 
 for pkg in "${PKGS[@]}"; do
@@ -390,6 +379,7 @@ for pkg in "${PKGS[@]}"; do
 	make "package/feeds/${FEED_NAME}/${pkg}/compile" -j"${JOBS}" "${make_opts[@]}"
 done
 
+# Collect built .apk files, sign/index packages.adb, and compute SHA256SUMS
 rm -rf "$EXPORT_DIR"
 mkdir -p "$EXPORT_DIR"
 
@@ -455,7 +445,6 @@ build_with_docker() {
 		-e "FEED_NAME=${FEED_NAME}"
 		-e "PACKAGES_LIST=${SELECTED_PKGS_STR}"
 		-e "EXPORT_DIR=/builder/export"
-		-e "CTRLD_VERSION=${CTRLD_VERSION}"
 		-e "JOBS=${JOBS}"
 		-e "VERBOSE=${VERBOSE}"
 	)
@@ -481,11 +470,10 @@ build_with_docker() {
 
 # Download, verify, extract, and run the native OpenWrt SDK tarball locally.
 build_with_native_sdk() {
-	require_cmd curl
-	require_cmd tar
-	require_cmd sha256sum
-	require_cmd make
-	require_cmd zstd
+	local cmd
+	for cmd in curl tar sha256sum make zstd; do
+		require_cmd "$cmd"
+	done
 
 	local base_url="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/${TARGET}/${SUBTARGET}"
 	local cache_root="${REPO_ROOT}/.build/sdk/${OPENWRT_VERSION}/${TARGET}-${SUBTARGET}"
@@ -496,12 +484,15 @@ build_with_native_sdk() {
 	curl -fsSL "${base_url}/sha256sums" -o "$sums_file" \
 		|| die "Failed to fetch ${base_url}/sha256sums (verify --openwrt-version and --target)"
 
-	local sdk_line sdk_sha sdk_archive
-	sdk_line="$(grep -E "openwrt-sdk-${OPENWRT_VERSION}-.*\.tar\.(zst|xz)$" "$sums_file" | head -n 1 || true)"
-	[ -n "$sdk_line" ] || die "Could not locate openwrt-sdk-${OPENWRT_VERSION} tarball in sha256sums"
-
-	sdk_sha="$(printf '%s\n' "$sdk_line" | awk '{print $1}')"
-	sdk_archive="$(printf '%s\n' "$sdk_line" | awk '{print $2}' | sed 's/^\*//')"
+	local sdk_sha="" sdk_archive=""
+	read -r sdk_sha sdk_archive < <(
+		awk -v prefix="openwrt-sdk-${OPENWRT_VERSION}-" '
+			index($2, prefix) > 0 && $2 ~ /\.tar\.(zst|xz)$/ {
+				sub(/^\*/, "", $2); print $1, $2; exit
+			}
+		' "$sums_file"
+	) || true
+	[ -n "$sdk_archive" ] || die "Could not locate openwrt-sdk-${OPENWRT_VERSION} tarball in sha256sums"
 
 	local archive_path="${cache_root}/${sdk_archive}"
 	if [ "$USE_CACHE" -eq 0 ] || [ ! -f "$archive_path" ]; then
@@ -532,7 +523,6 @@ build_with_native_sdk() {
 	PACKAGES_LIST="$SELECTED_PKGS_STR" \
 	EXPORT_DIR="$STAGED_EXPORT_DIR" \
 	SIGN_KEY_FILE="$SIGN_KEY" \
-	CTRLD_VERSION="$CTRLD_VERSION" \
 	JOBS="$JOBS" \
 	VERBOSE="$VERBOSE" \
 	bash "${TMP_DIR}/run-build.sh"
