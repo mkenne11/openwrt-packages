@@ -1,17 +1,15 @@
 TARGET ?= mediatek/filogic
 MODE ?= docker
 PACKAGE ?= all
-OPENWRT_VERSION ?= 25.12.6
+OPENWRT_VERSION ?= $(shell grep -E '^[[:space:]]*OPENWRT_VERSIONS:' .github/workflows/ci.yml | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
 CTRLD_VERSION ?=
-SIGN_KEY ?=
-REQUIRE_SIGNING ?=
 IPV4 ?=
 ROUTER ?=
 CD_UID ?=
 CONFIG_FILE ?=
 APK_FILE ?=
 
-.PHONY: help list-packages build build-signed build-sdk install update-version check clean
+.PHONY: help list-packages build build-sdk install update-version check clean
 
 help:
 	@echo "OpenWrt 25.12+ APK v3 Package Feed Builder"
@@ -19,8 +17,7 @@ help:
 	@echo ""
 	@echo "Targets:"
 	@echo "  make list-packages                               List packages in this OpenWrt feed"
-	@echo "  make build [TARGET=mediatek/filogic]             Build .apk packages using Docker OpenWrt SDK"
-	@echo "  make build-signed [TARGET=mediatek/mt7622]       Generate ECDSA key (if needed) & build signed .apk"
+	@echo "  make build [TARGET=mediatek/filogic]             Build .apk packages using Docker OpenWrt SDK (auto-signs via keys/)"
 	@echo "  make build-sdk [TARGET=mediatek/filogic]         Build .apk using native OpenWrt $(OPENWRT_VERSION) SDK tarball"
 	@echo "  make install ROUTER=root@192.168.1.1 CD_UID=...  Install built ctrld .apk onto OpenWrt 25.12+ router"
 	@echo "  make update-version [CTRLD_VERSION=1.5.11]       Pin latest/given ctrld release & SHA-256 in net/ctrld/Makefile"
@@ -40,22 +37,10 @@ build:
 		--package "$(PACKAGE)" \
 		--openwrt-version "$(OPENWRT_VERSION)" \
 		$(if $(CTRLD_VERSION),--ctrld-version "$(CTRLD_VERSION)") \
-		$(if $(SIGN_KEY),--sign-key "$(SIGN_KEY)") \
-		$(if $(REQUIRE_SIGNING),--require-signing) \
-		$(if $(IPV4),--ipv4)
-
-build-signed:
-	./scripts/build-apk.sh \
-		--mode "$(MODE)" \
-		--target "$(TARGET)" \
-		--package "$(PACKAGE)" \
-		--openwrt-version "$(OPENWRT_VERSION)" \
-		--generate-key \
-		$(if $(CTRLD_VERSION),--ctrld-version "$(CTRLD_VERSION)") \
 		$(if $(IPV4),--ipv4)
 
 build-sdk:
-	$(MAKE) build MODE=sdk TARGET="$(TARGET)" PACKAGE="$(PACKAGE)" OPENWRT_VERSION="$(OPENWRT_VERSION)" CTRLD_VERSION="$(CTRLD_VERSION)" SIGN_KEY="$(SIGN_KEY)" REQUIRE_SIGNING="$(REQUIRE_SIGNING)" IPV4="$(IPV4)"
+	$(MAKE) build MODE=sdk TARGET="$(TARGET)" PACKAGE="$(PACKAGE)" OPENWRT_VERSION="$(OPENWRT_VERSION)" CTRLD_VERSION="$(CTRLD_VERSION)" IPV4="$(IPV4)"
 
 install:
 	@test -n "$(ROUTER)" || { echo "ERROR: set ROUTER=root@192.168.1.1"; exit 1; }

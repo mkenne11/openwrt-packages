@@ -11,16 +11,10 @@ TMP_TAR=""
 # Print CLI usage and examples.
 usage() {
 	cat <<'EOF'
-Fetch the latest (or specified) Control-D-Inc/ctrld release tarball, compute
-its SHA-256 checksum, and pin PKG_VERSION, PKG_RELEASE:=1, and PKG_HASH in
-net/ctrld/Makefile.
+Pin PKG_VERSION, PKG_RELEASE:=1, and PKG_HASH in net/ctrld/Makefile.
 
 Usage:
   net/ctrld/scripts/update-version.sh [version]
-
-Examples:
-  ./net/ctrld/scripts/update-version.sh
-  ./net/ctrld/scripts/update-version.sh 1.5.11
 EOF
 }
 
@@ -40,9 +34,8 @@ trap cleanup EXIT
 
 # Resolve explicit version argument or query GitHub API for the latest release tag.
 resolve_version() {
-	local version="${1:-}"
-	if [ -n "$version" ]; then
-		printf '%s\n' "${version#v}"
+	if [ -n "${1:-}" ]; then
+		printf '%s\n' "${1#v}"
 		return 0
 	fi
 
@@ -64,11 +57,6 @@ main() {
 		usage
 		exit 0
 	fi
-
-	local cmd
-	for cmd in curl sha256sum sed; do
-		command -v "$cmd" >/dev/null 2>&1 || die "Required command not found: $cmd"
-	done
 
 	local version tarball_url sha256
 	version="$(resolve_version "${1:-}")"

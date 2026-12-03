@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Merge newly built OpenWrt APK v3 packages with previously published packages from a live feed URL.
-# Verifies retained packages (SHA-256 and ECDSA), prunes old versions, and regenerates packages.adb and SHA256SUMS.
+# Verifies retained packages using keys/public-key.pem, prunes old versions, and re-signs packages.adb with keys/private-key.pem.
 set -euo pipefail
 
-# Default CLI configuration and runtime state
+# Repository paths and default CLI configuration
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+
 FEED_DIR=""
 UPSTREAM_URL=""
 APK_BIN=""
 KEEP_VERSIONS=5
-SIGN_KEY=""
-REQUIRE_SIGNING=0
+SIGN_KEY="${REPO_ROOT}/keys/private-key.pem"
+PUB_KEY="${REPO_ROOT}/keys/public-key.pem"
 KEYS_DIR=""
 TMP_DIR=""
 
@@ -17,8 +20,8 @@ TMP_DIR=""
 usage() {
 	cat <<'EOF'
 Merge newly built OpenWrt APK v3 packages with previously published packages
-from an upstream feed URL, prune old versions per package, and regenerate
-signed packages.adb and SHA256SUMS.
+from an upstream feed URL, prune old versions, and regenerate packages.adb
+and SHA256SUMS using keys/{private,public}-key.pem.
 
 Usage:
   scripts/merge-feed.sh --feed-dir <dir> --apk-bin <path> [options]
@@ -28,8 +31,6 @@ Options:
       --upstream-url <url>    Existing live feed arch URL (e.g. https://.../25.12/aarch64_cortex-a53)
       --apk-bin <path>        Path to OpenWrt 25.12+ host `apk` v3 binary (required)
       --keep-versions <N>     Max versions to retain per package (default: 5; 0 = keep all)
-      --sign-key <path>       ECDSA P-256 private key (.pem); defaults to APK_SIGNING_PRIVATE_KEY
-      --require-signing       Fail if no signing key is configured
   -h, --help                  Show this help message
 EOF
 }
@@ -45,11 +46,6 @@ die() {
 	exit 1
 }
 
-# Verify a required command is available in PATH.
-require_cmd() {
-	command -v "$1" >/dev/null 2>&1 || die "Required command not found: $1"
-}
-
 # Remove the temporary working directory on exit.
 cleanup() {
 	if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
@@ -58,18 +54,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Parse and validate CLI flags and required host commands.
+# Parse and validate CLI flags.
 parse_args() {
 	while [ $# -gt 0 ]; do
 		case "$1" in
-			--feed-dir)        FEED_DIR="${2:?missing value for $1}"; shift 2 ;;
-			--upstream-url)    UPSTREAM_URL="${2:?missing value for $1}"; shift 2 ;;
-			--apk-bin)         APK_BIN="${2:?missing value for $1}"; shift 2 ;;
-			--keep-versions)   KEEP_VERSIONS="${2:?missing value for $1}"; shift 2 ;;
-			--sign-key)        SIGN_KEY="${2:?missing value for $1}"; shift 2 ;;
-			--require-signing) REQUIRE_SIGNING=1; shift ;;
-			-h|--help)         usage; exit 0 ;;
-			*)                 die "Unknown option: $1 (use --help for usage)" ;;
+			--feed-dir)      FEED_DIR="${2:?missing value for $1}"; shift 2 ;;
+			--upstream-url)  UPSTREAM_URL="${2:?missing value for $1}"; shift 2 ;;
+			--apk-bin)       APK_BIN="${2:?missing value for $1}"; shift 2 ;;
+			--keep-versions) KEEP_VERSIONS="${2:?missing value for $1}"; shift 2 ;;
+			-h|--help)       usage; exit 0 ;;
+			*)               die "Unknown option: $1 (use --help for usage)" ;;
 		esac
 	done
 
@@ -82,53 +76,13 @@ parse_args() {
 	case "$KEEP_VERSIONS" in
 		''|*[!0-9]*) die "--keep-versions must be a non-negative integer (got: $KEEP_VERSIONS)" ;;
 	esac
-
-	require_cmd curl
-	require_cmd sha256sum
-	require_cmd sort
-}
-
-# Load and validate the optional ECDSA signing key and derive its public key.
-setup_signing_key() {
-	if [ -n "$SIGN_KEY" ]; then
-		[ -f "$SIGN_KEY" ] || die "Signing key not found: $SIGN_KEY"
-		SIGN_KEY="$(cd -- "$(dirname -- "$SIGN_KEY")" && pwd)/$(basename -- "$SIGN_KEY")"
-	elif [ -n "${APK_SIGNING_PRIVATE_KEY:-}" ]; then
-		SIGN_KEY="${TMP_DIR}/env-private-key.pem"
-		(
-			umask 077
-			printf '%s\n' "$APK_SIGNING_PRIVATE_KEY" | tr -d '\r' > "$SIGN_KEY"
-		)
-		log "Loaded APK signing private key from APK_SIGNING_PRIVATE_KEY"
-	fi
-
-	if [ "$REQUIRE_SIGNING" -eq 1 ] && [ -z "$SIGN_KEY" ]; then
-		die "Signing is required (--require-signing), but no key was provided via --sign-key or APK_SIGNING_PRIVATE_KEY"
-	fi
-
-	if [ -n "$SIGN_KEY" ]; then
-		require_cmd openssl
-		KEYS_DIR="${TMP_DIR}/keys"
-		mkdir -p "$KEYS_DIR"
-		openssl pkey -in "$SIGN_KEY" -pubout -out "${KEYS_DIR}/feed-public-key.pem" 2>/dev/null \
-			|| die "Invalid private signing key (failed openssl pkey validation)"
-	fi
-}
-
-# Strip the -r<release>.apk suffix to obtain the <pkg>-<version> identifier.
-apk_pkg_version() {
-	printf '%s\n' "$1" | sed -E 's/-r[0-9]+\.apk$//'
 }
 
 # Strip the -<version>-r<release>.apk suffix to obtain the package name.
 apk_pkg_name() {
 	local base="$1" name
 	name="$(printf '%s\n' "$base" | sed -E 's/-[0-9][0-9A-Za-z._~+]*-r[0-9]+\.apk$//')"
-	if [ -z "$name" ] || [ "$name" = "$base" ]; then
-		printf '%s\n' "${base%.apk}"
-	else
-		printf '%s\n' "$name"
-	fi
+	[ -n "$name" ] && [ "$name" != "$base" ] && printf '%s\n' "$name" || printf '%s\n' "${base%.apk}"
 }
 
 # Fetch and verify previously published .apk files from the live feed URL.
@@ -141,7 +95,7 @@ fetch_upstream_apks() {
 	local new_apk new_base
 	for new_apk in "${FEED_DIR}"/*.apk; do
 		new_base="$(basename -- "$new_apk")"
-		new_versions["$(apk_pkg_version "$new_base")"]="$new_base"
+		new_versions["${new_base%-r*.apk}"]="$new_base"
 	done
 
 	local upstream_sums="${TMP_DIR}/upstream.SHA256SUMS"
@@ -164,7 +118,7 @@ fetch_upstream_apks() {
 			continue
 		fi
 
-		upstream_pv="$(apk_pkg_version "$fname")"
+		upstream_pv="${fname%-r*.apk}"
 		if [ -n "${new_versions[$upstream_pv]:-}" ]; then
 			log "Superseding upstream ${fname} with newly built ${new_versions[$upstream_pv]}"
 			continue
@@ -217,7 +171,7 @@ prune_old_versions() {
 	done < <(find "$FEED_DIR" -maxdepth 1 -type f -name '*.apk' -printf '%f\n' | sort -V -r)
 }
 
-# Rebuild packages.adb (signed when configured) and SHA256SUMS over all retained packages.
+# Rebuild packages.adb (signed with keys/private-key.pem when present) and SHA256SUMS.
 rebuild_index() {
 	shopt -s nullglob
 	local -a retained=("${FEED_DIR}"/*.apk)
@@ -227,7 +181,7 @@ rebuild_index() {
 	(
 		cd "$FEED_DIR"
 		rm -f packages.adb SHA256SUMS
-		if [ -n "$SIGN_KEY" ]; then
+		if [ -f "$SIGN_KEY" ]; then
 			"$APK_BIN" mkndx --allow-untrusted --sign-key "$SIGN_KEY" --output packages.adb ./*.apk
 			log "Verifying ECDSA signatures on packages.adb and retained .apk files..."
 			"$APK_BIN" verify --keys-dir "$KEYS_DIR" packages.adb ./*.apk
@@ -241,11 +195,17 @@ rebuild_index() {
 	ls -lh "$FEED_DIR"
 }
 
-# Entrypoint orchestrating argument parsing, upstream merge, pruning, and index rebuild.
+# Entrypoint orchestrating argument parsing, key isolation, upstream merge, pruning, and indexing.
 main() {
 	parse_args "$@"
 	TMP_DIR="$(mktemp -d)"
-	setup_signing_key
+
+	if [ -f "$PUB_KEY" ]; then
+		KEYS_DIR="${TMP_DIR}/keys"
+		mkdir -p "$KEYS_DIR"
+		cp -f "$PUB_KEY" "${KEYS_DIR}/public-key.pem"
+	fi
+
 	fetch_upstream_apks
 	prune_old_versions
 	rebuild_index

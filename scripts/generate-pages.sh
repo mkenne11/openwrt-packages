@@ -9,15 +9,10 @@ PUBLIC_DIR=""
 # Print CLI usage and options.
 usage() {
 	cat <<'EOF'
-Generate a 3-level hierarchical static HTML index for the OpenWrt APK v3
-GitHub Pages feed (versions -> architectures -> package list).
+Generate a 3-level static HTML index for the GitHub Pages APK v3 feed.
 
 Usage:
   scripts/generate-pages.sh --public-dir <dir>
-
-Options:
-      --public-dir <dir>  Root directory of the assembled GitHub Pages site (required)
-  -h, --help              Show this help message
 EOF
 }
 
@@ -85,9 +80,7 @@ parse_args() {
 			*)            die "Unknown option: $1 (use --help for usage)" ;;
 		esac
 	done
-
-	[ -n "$PUBLIC_DIR" ] || die "Missing required --public-dir"
-	[ -d "$PUBLIC_DIR" ] || die "Public directory not found: $PUBLIC_DIR"
+	[ -n "$PUBLIC_DIR" ] && [ -d "$PUBLIC_DIR" ] || die "Valid --public-dir directory is required"
 	PUBLIC_DIR="${PUBLIC_DIR%/}"
 }
 
@@ -105,13 +98,7 @@ generate_arch_page() {
   <h1>OpenWrt ${series_esc} &mdash; <code>${arch_esc}</code></h1>
   <p><a href="packages.adb">packages.adb</a> | <a href="SHA256SUMS">SHA256SUMS</a> | <a href="../../public-key.pem">public-key.pem</a></p>
   <table>
-    <thead>
-      <tr>
-        <th>Package</th>
-        <th class="num">Size</th>
-        <th class="date">Build Date (UTC)</th>
-      </tr>
-    </thead>
+    <thead><tr><th>Package</th><th class="num">Size</th><th class="date">Build Date (UTC)</th></tr></thead>
     <tbody>
 HTML
 		while IFS= read -r apk_file; do
@@ -129,9 +116,7 @@ HTML
 
 # Generate Level 2 index: list of target architectures for a single OpenWrt series.
 generate_series_page() {
-	local series="$1"
-	shift
-	local -a arch_list=("$@")
+	local series="$1"; shift
 	local series_esc arch arch_esc
 	series_esc="$(html_escape "$series")"
 
@@ -143,7 +128,7 @@ generate_series_page() {
   <h2>Target Architectures</h2>
   <ul>
 HTML
-		for arch in "${arch_list[@]}"; do
+		for arch in "$@"; do
 			arch_esc="$(html_escape "$arch")"
 			printf '    <li><a href="%s/"><code>%s</code></a></li>\n' "$arch_esc" "$arch_esc"
 		done
@@ -153,9 +138,7 @@ HTML
 
 # Generate Level 1 index: top-level list of OpenWrt major.minor versions.
 generate_root_page() {
-	local -a series_list=("$@")
 	local series series_esc
-
 	{
 		cat <<'HTML'
   <h1>OpenWrt APK v3 Package Feed</h1>
@@ -163,7 +146,7 @@ generate_root_page() {
   <h2>OpenWrt Versions</h2>
   <ul>
 HTML
-		for series in "${series_list[@]}"; do
+		for series in "$@"; do
 			series_esc="$(html_escape "$series")"
 			printf '    <li><a href="%s/"><code>%s</code></a></li>\n' "$series_esc" "$series_esc"
 		done

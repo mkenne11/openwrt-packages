@@ -10,10 +10,15 @@ on:
 permissions:
   contents: read
 
+env:
+  OPENWRT_VERSIONS: '["25.12.6"]'
+
 jobs:
   lint:
     name: Syntax, Lint & Feed Hygiene
     runs-on: ubuntu-latest
+    outputs:
+      openwrt_versions: ${{ steps.versions.outputs.openwrt_versions }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -44,13 +49,31 @@ jobs:
             grep -qE '^PKG_(HASH|MIRROR_HASH):=' "$mk" || { echo "::error::Missing PKG_HASH/PKG_MIRROR_HASH in ${mk}"; exit 1; }
           done
 
+      - name: Validate and export OpenWrt build versions
+        id: versions
+        run: |
+          mapfile -t VERSIONS < <(printf '%s\n' "${OPENWRT_VERSIONS}" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?')
+          if [ "${#VERSIONS[@]}" -eq 0 ]; then
+            echo "::error::OPENWRT_VERSIONS must contain at least one OpenWrt version"
+            exit 1
+          fi
+          JSON="["
+          for i in "${!VERSIONS[@]}"; do
+            [ "$i" -gt 0 ] && JSON+=","
+            JSON+="\"${VERSIONS[$i]}\""
+          done
+          JSON+="]"
+          echo "Configured OpenWrt build versions: ${JSON}"
+          echo "openwrt_versions=${JSON}" >> "$GITHUB_OUTPUT"
+
   build-test:
-    name: OpenWrt 25.12 SDK Feed Compile Test (${{ matrix.target }})
+    name: OpenWrt ${{ matrix.openwrt_version }} SDK Feed Compile Test (${{ matrix.target }})
     needs: lint
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
+        openwrt_version: ${{ fromJson(needs.lint.outputs.openwrt_versions) }}
         target:
           - mediatek/filogic
           - mediatek/mt7622
@@ -58,20 +81,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Build feed packages via OpenWrt 25.12 Docker SDK
+      - name: Build feed packages via OpenWrt ${{ matrix.openwrt_version }} Docker SDK
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           chmod +x scripts/build-apk.sh
           ./scripts/build-apk.sh \
             --mode docker \
+            --openwrt-version "${{ matrix.openwrt_version }}" \
             --target "${{ matrix.target }}" \
             --package all \
             --no-cache
 
       - name: Verify generated APK v3 artifacts
         run: |
-          ls -lh dist/25.12/aarch64_cortex-a53/
-          test -f dist/25.12/aarch64_cortex-a53/packages.adb
-          test -f dist/25.12/aarch64_cortex-a53/SHA256SUMS
-          (cd dist/25.12/aarch64_cortex-a53 && sha256sum -c SHA256SUMS)
+          SERIES="$(printf '%s\n' "${{ matrix.openwrt_version }}" | awk -F. '{print $1 "." $2}')"
+          ls -lh "dist/${SERIES}/aarch64_cortex-a53/"
+          test -f "dist/${SERIES}/aarch64_cortex-a53/packages.adb"
+          test -f "dist/${SERIES}/aarch64_cortex-a53/SHA256SUMS"
+          (cd "dist/${SERIES}/aarch64_cortex-a53" && sha256sum -c SHA256SUMS)

@@ -84,11 +84,8 @@ make menuconfig
 ### Option A: Docker OpenWrt 25.12 SDK (Recommended)
 
 ```bash
-# Build all feed packages for MediaTek Filogic (aarch64_cortex-a53)
+# Build all feed packages for MediaTek Filogic (auto-signs when keys/private-key.pem exists)
 make build TARGET=mediatek/filogic
-
-# Build and sign with ECDSA NIST P-256 keypair (keys/private-key.pem)
-make build-signed TARGET=mediatek/filogic
 ```
 
 ### Option B: Native OpenWrt 25.12 SDK (Linux / WSL2 without Docker)

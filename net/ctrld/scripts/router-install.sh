@@ -13,7 +13,7 @@ CONFIG_PATH=""
 FIX_DNSMASQ_CONFDIR=0
 ENABLE_SERVICE=0
 
-# Print CLI usage, options, and examples.
+# Print CLI usage and options.
 usage() {
 	cat <<'EOF'
 Install and configure ctrld directly on an OpenWrt 25.12+ router using apk.
@@ -23,14 +23,13 @@ Usage:
 
 Options:
   --apk <path-or-url>       Local path or HTTP(S) URL to ctrld-*.apk
-  --repo <url>              Custom APK repository packages.adb URL to register in /etc/apk/repositories.d/ctrld.list
+  --repo <url>              Custom APK packages.adb URL to register in /etc/apk/repositories.d/ctrld.list
   --pub-key <path-or-url>   ECDSA public key (.pem) to install in /etc/apk/keys/ctrld-custom.pem
   --allow-untrusted         Pass --allow-untrusted to `apk`
   --cd <resolver-id>        Set Control D Resolver ID in UCI, enable & start service
   --config <path>           Set UCI config_file path, enable & start service
   --fix-dnsmasq-confdir     Enable automatic dhcp.@dnsmasq[0].confdir=/tmp/dnsmasq.d helper
   --enable                  Enable and start /etc/init.d/ctrld
-                            (disabled by default unless --cd, --config, or --enable is passed)
   -h, --help                Show this help
 EOF
 }
@@ -48,31 +47,24 @@ die() {
 
 # Download an HTTP(S) URL or copy a local file to the destination path.
 fetch_to() {
-	src="$1"
-	dst="$2"
-	case "$src" in
+	case "$1" in
 		http://*|https://*)
-			if command -v curl >/dev/null 2>&1; then
-				curl -fsSL "$src" -o "$dst"
-			elif command -v uclient-fetch >/dev/null 2>&1; then
-				uclient-fetch -qO "$dst" "$src"
-			elif command -v wget >/dev/null 2>&1; then
-				wget -qO "$dst" "$src"
-			else
-				die "No HTTP client (curl, uclient-fetch, or wget) available to fetch $src"
+			if command -v uclient-fetch >/dev/null 2>&1; then uclient-fetch -qO "$2" "$1"
+			elif command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"
+			elif command -v wget >/dev/null 2>&1; then wget -qO "$2" "$1"
+			else die "No HTTP client (uclient-fetch, curl, or wget) available to fetch $1"
 			fi
 			;;
 		*)
-			[ -f "$src" ] || die "File not found: $src"
-			cp -f "$src" "$dst"
+			[ -f "$1" ] || die "File not found: $1"
+			cp -f "$1" "$2"
 			;;
 	esac
 }
 
 # Execute an apk subcommand, inserting --allow-untrusted when requested.
 run_apk() {
-	subcmd="$1"
-	shift
+	subcmd="$1"; shift
 	if [ "$ALLOW_UNTRUSTED" -eq 1 ]; then
 		apk "$subcmd" --allow-untrusted "$@"
 	else
@@ -98,9 +90,7 @@ parse_args() {
 	done
 
 	command -v apk >/dev/null 2>&1 || die "'apk' command not found. This script requires OpenWrt 25.12+."
-	if [ -z "$APK_SOURCE" ] && [ -z "$REPO_URL" ]; then
-		die "Specify either --apk <path-or-url> or --repo <packages.adb-url> (use --help for usage)"
-	fi
+	[ -n "$APK_SOURCE" ] || [ -n "$REPO_URL" ] || die "Specify --apk <path-or-url> or --repo <packages.adb-url>"
 }
 
 # Install optional signing key/repo, update APK indexes, and install ctrld.
@@ -161,11 +151,7 @@ configure_service() {
 	fi
 
 	log "Installed version: $(/usr/sbin/ctrld --version 2>&1 || echo unknown)"
-	if /etc/init.d/ctrld running; then
-		log "ctrld is RUNNING."
-	else
-		log "ctrld is installed and stopped. Check logs with 'logread -e ctrld' or verify /etc/config/ctrld."
-	fi
+	/etc/init.d/ctrld running && log "ctrld is RUNNING." || log "ctrld is installed and stopped (check 'logread -e ctrld')."
 }
 
 # Entrypoint orchestrating argument parsing, package installation, and service setup.
