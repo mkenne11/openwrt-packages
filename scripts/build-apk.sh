@@ -275,7 +275,7 @@ if grep -qE '^[[:space:]]*src-[^[:space:]]+[[:space:]]+base[[:space:]]' feeds.co
 else
 	./scripts/feeds update packages "$FEED_NAME"
 fi
-./scripts/feeds install -p packages golang
+./scripts/feeds install -p packages golang golang1.27
 for pkg in "${PKGS[@]}"; do
 	./scripts/feeds install -f -p "$FEED_NAME" "$pkg"
 done
