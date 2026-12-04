@@ -2,6 +2,7 @@
 # Merge newly built OpenWrt APK v3 packages with previously published packages from a live feed URL.
 # Verifies retained packages using keys/public-key.pem, prunes old versions, and re-signs packages.adb with keys/private-key.pem.
 set -euo pipefail
+shopt -s nullglob
 
 # Repository paths and default CLI configuration
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -67,10 +68,8 @@ parse_args() {
 		esac
 	done
 
-	[ -n "$FEED_DIR" ] || die "Missing required --feed-dir"
-	[ -d "$FEED_DIR" ] || die "Feed directory not found: $FEED_DIR"
-	[ -n "$APK_BIN" ] || die "Missing required --apk-bin"
-	[ -x "$APK_BIN" ] || die "apk binary not executable: $APK_BIN"
+	[ -n "$FEED_DIR" ] && [ -d "$FEED_DIR" ] || die "Valid --feed-dir directory is required"
+	[ -n "$APK_BIN" ] && [ -x "$APK_BIN" ] || die "Executable --apk-bin path is required"
 	APK_BIN="$(cd -- "$(dirname -- "$APK_BIN")" && pwd)/$(basename -- "$APK_BIN")"
 
 	case "$KEEP_VERSIONS" in
@@ -78,11 +77,33 @@ parse_args() {
 	esac
 }
 
-# Strip the -<version>-r<release>.apk suffix to obtain the package name.
-apk_pkg_name() {
-	local base="$1" name
-	name="$(printf '%s\n' "$base" | sed -E 's/-[0-9][0-9A-Za-z._~+]*-r[0-9]+\.apk$//')"
-	[ -n "$name" ] && [ "$name" != "$base" ] && printf '%s\n' "$name" || printf '%s\n' "${base%.apk}"
+# Download a single upstream .apk, verify its SHA-256 and ECDSA signature, and move it into FEED_DIR.
+verify_and_retain_apk() {
+	local fname="$1" expected_sha="$2"
+	local dl_tmp="${TMP_DIR}/${fname}" actual_sha
+
+	log "Fetching previous package ${fname}..."
+	if ! curl -fsSL -R "${UPSTREAM_URL}/${fname}" -o "$dl_tmp"; then
+		log "WARNING: Failed to download upstream ${fname}; skipping"
+		rm -f "$dl_tmp"
+		return 0
+	fi
+
+	actual_sha="$(sha256sum "$dl_tmp" | awk '{print $1}')"
+	if [ "$actual_sha" != "$expected_sha" ]; then
+		log "WARNING: SHA-256 mismatch for upstream ${fname}; skipping"
+		rm -f "$dl_tmp"
+		return 0
+	fi
+
+	if [ -n "$KEYS_DIR" ] && ! "$APK_BIN" verify --keys-dir "$KEYS_DIR" "$dl_tmp" >/dev/null 2>&1; then
+		log "WARNING: ECDSA signature verification failed for upstream ${fname}; skipping"
+		rm -f "$dl_tmp"
+		return 0
+	fi
+
+	mv "$dl_tmp" "${FEED_DIR}/${fname}"
+	log "Retained previous package ${fname} (SHA-256 & signature verified)"
 }
 
 # Fetch and verify previously published .apk files from the live feed URL.
@@ -90,7 +111,6 @@ fetch_upstream_apks() {
 	UPSTREAM_URL="${UPSTREAM_URL%/}"
 	[ -n "$UPSTREAM_URL" ] || return 0
 
-	shopt -s nullglob
 	local -A new_versions=()
 	local new_apk new_base
 	for new_apk in "${FEED_DIR}"/*.apk; do
@@ -98,16 +118,15 @@ fetch_upstream_apks() {
 		new_versions["${new_base%-r*.apk}"]="$new_base"
 	done
 
-	local upstream_sums="${TMP_DIR}/upstream.SHA256SUMS"
-	local http_code
+	local upstream_sums="${TMP_DIR}/upstream.SHA256SUMS" http_code
 	http_code="$(curl -sSL -w '%{http_code}' -o "$upstream_sums" "${UPSTREAM_URL}/SHA256SUMS" || printf '000')"
 	if [ "$http_code" != "200" ] || [ ! -s "$upstream_sums" ]; then
-		log "No existing upstream feed found at ${UPSTREAM_URL}/SHA256SUMS (HTTP ${http_code}); indexing newly built packages only"
+		log "No existing upstream feed at ${UPSTREAM_URL}/SHA256SUMS (HTTP ${http_code}); indexing new packages only"
 		return 0
 	fi
 
 	log "Fetched upstream SHA256SUMS from ${UPSTREAM_URL}/SHA256SUMS"
-	local expected_sha fname upstream_pv dl_tmp actual_sha
+	local expected_sha fname upstream_pv
 	while read -r expected_sha fname; do
 		[ -n "$expected_sha" ] && [ -n "$fname" ] || continue
 		fname="$(basename -- "${fname#\*}")"
@@ -124,35 +143,12 @@ fetch_upstream_apks() {
 			continue
 		fi
 
-		dl_tmp="${TMP_DIR}/${fname}"
-		log "Fetching previous package ${fname}..."
-		if ! curl -fsSL -R "${UPSTREAM_URL}/${fname}" -o "$dl_tmp"; then
-			log "WARNING: Failed to download upstream ${fname}; skipping"
-			rm -f "$dl_tmp"
-			continue
-		fi
-
-		actual_sha="$(sha256sum "$dl_tmp" | awk '{print $1}')"
-		if [ "$actual_sha" != "$expected_sha" ]; then
-			log "WARNING: SHA-256 mismatch for upstream ${fname}; skipping"
-			rm -f "$dl_tmp"
-			continue
-		fi
-
-		if [ -n "$KEYS_DIR" ] && ! "$APK_BIN" verify --keys-dir "$KEYS_DIR" "$dl_tmp" >/dev/null 2>&1; then
-			log "WARNING: ECDSA signature verification failed for upstream ${fname}; skipping"
-			rm -f "$dl_tmp"
-			continue
-		fi
-
-		mv "$dl_tmp" "${FEED_DIR}/${fname}"
-		log "Retained previous package ${fname} (SHA-256 & signature verified)"
+		verify_and_retain_apk "$fname" "$expected_sha"
 	done < "$upstream_sums"
 }
 
 # Keep only the newest KEEP_VERSIONS packages per package name.
 prune_old_versions() {
-	shopt -s nullglob
 	local -a all_apks=("${FEED_DIR}"/*.apk)
 	[ "${#all_apks[@]}" -gt 0 ] || die "No .apk files found in ${FEED_DIR}"
 	[ "$KEEP_VERSIONS" -gt 0 ] || return 0
@@ -161,7 +157,11 @@ prune_old_versions() {
 	local base pkg_name count
 	while IFS= read -r base; do
 		[ -n "$base" ] || continue
-		pkg_name="$(apk_pkg_name "$base")"
+		if [[ "$base" =~ ^(.+)-[0-9][0-9A-Za-z._~+]*-r[0-9]+\.apk$ ]]; then
+			pkg_name="${BASH_REMATCH[1]}"
+		else
+			pkg_name="${base%.apk}"
+		fi
 		count=$(( ${seen_count[$pkg_name]:-0} + 1 ))
 		seen_count["$pkg_name"]="$count"
 		if [ "$count" -gt "$KEEP_VERSIONS" ]; then
@@ -173,7 +173,6 @@ prune_old_versions() {
 
 # Rebuild packages.adb (signed with keys/private-key.pem when present) and SHA256SUMS.
 rebuild_index() {
-	shopt -s nullglob
 	local -a retained=("${FEED_DIR}"/*.apk)
 	[ "${#retained[@]}" -gt 0 ] || die "No .apk files remaining in ${FEED_DIR} after pruning"
 

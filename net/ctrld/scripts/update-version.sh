@@ -18,6 +18,11 @@ Usage:
 EOF
 }
 
+# Print a prefixed informational message to stdout.
+log() {
+	printf '[update-version] %s\n' "$*"
+}
+
 # Print an error message to stderr and exit with status 1.
 die() {
 	printf '[update-version] ERROR: %s\n' "$*" >&2
@@ -39,7 +44,7 @@ resolve_version() {
 		return 0
 	fi
 
-	echo "[update-version] Querying latest release tag from github.com/Control-D-Inc/ctrld..." >&2
+	log "Querying latest release tag from github.com/Control-D-Inc/ctrld..." >&2
 	local -a curl_args=(-fsSL -H "Accept: application/vnd.github+json")
 	local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 	[ -n "$token" ] && curl_args+=(-H "Authorization: Bearer ${token}")
@@ -63,20 +68,20 @@ main() {
 	tarball_url="https://codeload.github.com/Control-D-Inc/ctrld/tar.gz/v${version}?"
 	TMP_TAR="$(mktemp)"
 
-	echo "[update-version] Downloading ${tarball_url}..."
+	log "Downloading ${tarball_url}..."
 	curl -fL --progress-bar "$tarball_url" -o "$TMP_TAR"
 
 	sha256="$(sha256sum "$TMP_TAR" | awk '{print $1}')"
 	[ -n "$sha256" ] || die "Failed to compute SHA-256"
 
-	echo "[update-version] Updating ${PKG_MAKEFILE} (PKG_VERSION=${version}, PKG_RELEASE=1, PKG_HASH=${sha256})..."
+	log "Updating ${PKG_MAKEFILE} (PKG_VERSION=${version}, PKG_RELEASE=1, PKG_HASH=${sha256})..."
 	sed -i -E \
 		-e "s|^PKG_VERSION:=.*|PKG_VERSION:=${version}|" \
 		-e "s|^PKG_RELEASE:=.*|PKG_RELEASE:=1|" \
 		-e "s|^PKG_HASH:=.*|PKG_HASH:=${sha256}|" \
 		"$PKG_MAKEFILE"
 
-	echo "[update-version] Done."
+	log "Done."
 }
 
 main "$@"

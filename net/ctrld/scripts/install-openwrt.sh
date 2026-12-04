@@ -113,16 +113,16 @@ probe_router() {
 		command -v apk >/dev/null 2>&1 || { echo "ERR_NO_APK"; exit 0; }
 		[ -f /etc/openwrt_release ] && . /etc/openwrt_release
 		ARCH="${DISTRIB_ARCH:-$(head -n 1 /etc/apk/arch 2>/dev/null || apk --print-arch 2>/dev/null || echo unknown)}"
-		printf "RELEASE=%s\nTARGET=%s\nARCH=%s\n" "${DISTRIB_RELEASE:-unknown}" "${DISTRIB_TARGET:-unknown}" "${ARCH}"
+		printf "%s %s %s\n" "${DISTRIB_RELEASE:-unknown}" "${DISTRIB_TARGET:-unknown}" "${ARCH}"
 	')"
 
 	[ "$router_info" != "ERR_NO_APK" ] || die "Target router does not have 'apk' installed. OpenWrt 25.12+ is required."
-
-	ROUTER_RELEASE="$(printf '%s\n' "$router_info" | awk -F= '$1=="RELEASE"{print $2}')"
-	ROUTER_TARGET="$(printf '%s\n' "$router_info" | awk -F= '$1=="TARGET"{print $2}')"
-	ROUTER_ARCH="$(printf '%s\n' "$router_info" | awk -F= '$1=="ARCH"{print $2}')"
-	ROUTER_SERIES="$(printf '%s\n' "$ROUTER_RELEASE" | awk -F. '{if (NF>=2) print $1 "." $2; else print $1}')"
-
+	read -r ROUTER_RELEASE ROUTER_TARGET ROUTER_ARCH <<< "$router_info"
+	if [[ "$ROUTER_RELEASE" =~ ^([0-9]+\.[0-9]+) ]]; then
+		ROUTER_SERIES="${BASH_REMATCH[1]}"
+	else
+		ROUTER_SERIES="$ROUTER_RELEASE"
+	fi
 	log "Detected router: OpenWrt ${ROUTER_RELEASE} | target=${ROUTER_TARGET} | arch=${ROUTER_ARCH}"
 }
 

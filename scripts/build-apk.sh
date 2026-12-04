@@ -157,8 +157,13 @@ resolve_packages() {
 	mapfile -t ALL_PKG_PATHS < <(discover_feed_packages)
 	[ "${#ALL_PKG_PATHS[@]}" -gt 0 ] || die "No OpenWrt packages found under ${REPO_ROOT}/<category>/<package>/Makefile"
 
+	local -A avail_pkgs=()
+	local p req pkg
+	for p in "${ALL_PKG_PATHS[@]}"; do
+		avail_pkgs["$(basename "$p")"]=1
+	done
+
 	SELECTED_PKGS=()
-	local p req found pkg
 	if [ "$PACKAGES_SPEC" = "all" ]; then
 		for p in "${ALL_PKG_PATHS[@]}"; do
 			SELECTED_PKGS+=("$(basename "$p")")
@@ -167,15 +172,8 @@ resolve_packages() {
 		local -a requested=()
 		IFS=',' read -r -a requested <<< "$PACKAGES_SPEC"
 		for req in "${requested[@]}"; do
-			found=0
-			for p in "${ALL_PKG_PATHS[@]}"; do
-				if [ "$(basename "$p")" = "$req" ]; then
-					SELECTED_PKGS+=("$req")
-					found=1
-					break
-				fi
-			done
-			[ "$found" -eq 1 ] || die "Requested package '${req}' not found in feed (available: ${ALL_PKG_PATHS[*]})"
+			[ -n "${avail_pkgs[$req]:-}" ] || die "Requested package '${req}' not found in feed (available: ${ALL_PKG_PATHS[*]})"
+			SELECTED_PKGS+=("$req")
 		done
 	fi
 
@@ -275,7 +273,8 @@ if grep -qE '^[[:space:]]*src-[^[:space:]]+[[:space:]]+base[[:space:]]' feeds.co
 else
 	./scripts/feeds update packages "$FEED_NAME"
 fi
-./scripts/feeds install -p packages golang golang1.27
+mapfile -t GO_PKGS < <(sed -nE 's/^PKG_BUILD_DEPENDS:=//p' "${FEED_SRC}"/*/*/Makefile 2>/dev/null | grep -oE 'golang[0-9.]*' | sort -u)
+./scripts/feeds install -p packages "${GO_PKGS[@]:-golang}"
 for pkg in "${PKGS[@]}"; do
 	./scripts/feeds install -f -p "$FEED_NAME" "$pkg"
 done
@@ -336,11 +335,9 @@ fi
 
 sha256sum ./*.apk packages.adb > SHA256SUMS
 
-if [ -x "$(dirname "$APK_BIN")/.apk.bin" ]; then
-	cp -f "$(dirname "$APK_BIN")/.apk.bin" "${EXPORT_DIR}/.apk-host"
-else
-	cp -f "$APK_BIN" "${EXPORT_DIR}/.apk-host"
-fi
+apk_host="$(dirname "$APK_BIN")/.apk.bin"
+[ -x "$apk_host" ] || apk_host="$APK_BIN"
+cp -f "$apk_host" "${EXPORT_DIR}/.apk-host"
 
 echo "[sdk] Build artifacts ready (arch=${PKG_ARCH}):"
 ls -lh "$EXPORT_DIR"

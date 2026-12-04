@@ -114,10 +114,21 @@ HTML
 	} | render_page "${arch_dir}/index.html" "OpenWrt ${series} / ${arch} — APK v3 Package Feed"
 }
 
+# Render an HTML unordered list of directory links from arguments.
+render_link_list() {
+	local item item_esc
+	printf '  <ul>\n'
+	for item in "$@"; do
+		item_esc="$(html_escape "$item")"
+		printf '    <li><a href="%s/"><code>%s</code></a></li>\n' "$item_esc" "$item_esc"
+	done
+	printf '  </ul>\n'
+}
+
 # Generate Level 2 index: list of target architectures for a single OpenWrt series.
 generate_series_page() {
 	local series="$1"; shift
-	local series_esc arch arch_esc
+	local series_esc
 	series_esc="$(html_escape "$series")"
 
 	{
@@ -126,31 +137,20 @@ generate_series_page() {
   <h1>OpenWrt ${series_esc} APK v3 Package Feed</h1>
   <p>Public signing key: <a href="../public-key.pem">public-key.pem</a></p>
   <h2>Target Architectures</h2>
-  <ul>
 HTML
-		for arch in "$@"; do
-			arch_esc="$(html_escape "$arch")"
-			printf '    <li><a href="%s/"><code>%s</code></a></li>\n' "$arch_esc" "$arch_esc"
-		done
-		printf '  </ul>\n'
+		render_link_list "$@"
 	} | render_page "${PUBLIC_DIR}/${series}/index.html" "OpenWrt ${series} — APK v3 Package Feed"
 }
 
 # Generate Level 1 index: top-level list of OpenWrt major.minor versions.
 generate_root_page() {
-	local series series_esc
 	{
 		cat <<'HTML'
   <h1>OpenWrt APK v3 Package Feed</h1>
   <p>Public signing key: <a href="public-key.pem">public-key.pem</a></p>
   <h2>OpenWrt Versions</h2>
-  <ul>
 HTML
-		for series in "$@"; do
-			series_esc="$(html_escape "$series")"
-			printf '    <li><a href="%s/"><code>%s</code></a></li>\n' "$series_esc" "$series_esc"
-		done
-		printf '  </ul>\n'
+		render_link_list "$@"
 	} | render_page "${PUBLIC_DIR}/index.html" "OpenWrt APK v3 Package Feed"
 }
 

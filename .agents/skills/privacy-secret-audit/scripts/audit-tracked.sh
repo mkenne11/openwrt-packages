@@ -70,7 +70,7 @@ audit_secrets() {
 	section "1. SECRETS (PRIVATE KEYS, API KEYS, TOKENS, PASSWORDS)"
 	SECTION_FOUND=0
 
-	local forbidden secret_regex secret_hits cd_uid_hits hit
+	local forbidden secret_regex secret_hits cd_uid_hits
 	forbidden="$(git ls-files | grep -iE '(private-key|\.key$|\.p12$|\.pfx$|mcp_config\.json$|(^|/)\.env($|\.)|(^|/)id_(rsa|ed25519|ecdsa)$)' || true)"
 	if [ -n "$forbidden" ]; then
 		printf '[HIGH] Sensitive filename(s) tracked in git:\n%s\n' "$forbidden"
@@ -82,9 +82,7 @@ audit_secrets() {
 	secret_hits="$(git grep -n -I -E "$secret_regex" "${PATHSPECS[@]}" | cut -d: -f1,2 | sort -u || true)"
 	if [ -n "$secret_hits" ]; then
 		printf '[HIGH] Potential secret pattern(s) detected (values redacted):\n'
-		while IFS= read -r hit; do
-			[ -n "$hit" ] && printf '  - %s\n' "$hit"
-		done <<< "$secret_hits"
+		printf '%s\n' "$secret_hits" | sed 's/^/  - /'
 		record_finding
 	fi
 
