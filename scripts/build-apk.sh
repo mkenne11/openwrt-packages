@@ -237,13 +237,16 @@ compile_and_export() {
 	cd "$SDK_DIR"
 	[ -x "./scripts/feeds" ] || die "./scripts/feeds not found in ${SDK_DIR}"
 
-	log "Registering feed '${FEED_NAME}' via src-cpy..."
-	grep -vE "^src-(link|cpy)[[:space:]]+${FEED_NAME}[[:space:]]" feeds.conf.default > feeds.conf || true
+	log "Registering feed '${FEED_NAME}' via src-cpy (packages feed -> openwrt-${OPENWRT_SERIES})..."
+	sed -E \
+		-e "/^src-(link|cpy)[[:space:]]+${FEED_NAME}[[:space:]]/d" \
+		-e "s|^(src-git[[:space:]]+packages[[:space:]]+[^[:space:]^;]+)\^[0-9a-fA-F]+|\1;openwrt-${OPENWRT_SERIES}|" \
+		feeds.conf.default > feeds.conf
 	printf 'src-cpy %s %s\n' "$FEED_NAME" "$feed_src" >> feeds.conf
 	rm -rf "${SDK_DIR}/tmp/.packageinfo" "${SDK_DIR}/tmp/info"
 
 	log "Updating OpenWrt feeds and installing dependencies..."
-	if grep -qE '^[[:space:]]*src-[^[:space:]]+[[:space:]]+base[[:space:]]' feeds.conf.default 2>/dev/null; then
+	if grep -qE '^[[:space:]]*src-[^[:space:]]+([[:space:]]+--[^[:space:]]+)*[[:space:]]+base[[:space:]]' feeds.conf 2>/dev/null; then
 		./scripts/feeds update base packages "$FEED_NAME"
 		./scripts/feeds install -p base ca-certificates
 	else
@@ -274,7 +277,13 @@ compile_and_export() {
 		log "Downloading ${pkg} sources..."
 		make "package/feeds/${FEED_NAME}/${pkg}/download" "${make_opts[@]}"
 		log "Compiling ${pkg} APK package (jobs=${JOBS})..."
-		make "package/feeds/${FEED_NAME}/${pkg}/compile" -j"${JOBS}" "${make_opts[@]}"
+		if ! make "package/feeds/${FEED_NAME}/${pkg}/compile" -j"${JOBS}" "${make_opts[@]}"; then
+			if [ "$VERBOSE" -eq 0 ]; then
+				log "Compile failed; re-running ${pkg} with -j1 V=s for error details..."
+				make "package/feeds/${FEED_NAME}/${pkg}/compile" -j1 V=s
+			fi
+			exit 1
+		fi
 	done
 
 	mapfile -t apk_files < <(find "${SDK_DIR}/bin/packages" -path "*/${FEED_NAME}/*.apk" -type f | sort)
