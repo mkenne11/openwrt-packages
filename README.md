@@ -1,4 +1,4 @@
-# OpenWrt 25.12+ APK v3 Package Feed
+# OpenWrt APK v3 Package Feed
 
 > [!WARNING]
 > This is a personal OpenWRT package feed. It has only been tested on router target I use.
@@ -79,23 +79,18 @@ make menuconfig
 
 ## 3. Build Locally
 
-`scripts/build-apk.sh` registers this repository into the OpenWrt SDK via `src-cpy`, compiles selected (or all) feed packages, and writes architecture-indexed APK v3 outputs to `dist/<series>/<arch>/`.
+`scripts/build-apk.sh` downloads and verifies the native OpenWrt 25.12+ SDK, registers this repository via `src-cpy`, compiles selected (or all) feed packages, and writes architecture-indexed APK v3 outputs to `dist/<series>/<arch>/`.
 
-### Option A: Docker OpenWrt 25.12 SDK (Recommended)
+### Prerequisites (Linux / WSL2)
+
+Requires `curl`, `tar`, `zstd`, `make`, `gawk`, `gcc`, `g++`, `git`, `python3`, `libncurses-dev`, and `zlib1g-dev`.
 
 ```bash
 # Build all feed packages for MediaTek Filogic (auto-signs when keys/private-key.pem exists)
 make build TARGET=mediatek/filogic
-```
 
-### Option B: Native OpenWrt 25.12 SDK (Linux / WSL2 without Docker)
-
-Requires `curl`, `tar`, `zstd`, `make`, `gcc`, `g++`, `git`, `python3`:
-
-```bash
-make build-sdk TARGET=mediatek/filogic
 # If your host has slow/broken IPv6 DNS resolution:
-make build-sdk TARGET=mediatek/filogic IPV4=1
+make build TARGET=mediatek/filogic IPV4=1
 ```
 
 ### Build Outputs

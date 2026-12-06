@@ -12,8 +12,7 @@ on:
       - "libs/**"
       - "keys/public-key.pem"
       - "scripts/build-apk.sh"
-      - "scripts/merge-feed.sh"
-      - "scripts/generate-pages.sh"
+      - "scripts/publish-feed.sh"
       - ".github/workflows/ci.yml"
       - ".github/workflows/publish-feed.yml"
   schedule:
@@ -21,8 +20,8 @@ on:
     - cron: "0 4 * * *"
   workflow_dispatch:
     inputs:
-      openwrt_series:
-        description: "OpenWrt release series override (comma-separated, e.g. 25.12; defaults to OPENWRT_VERSIONS in ci.yml)"
+      openwrt_versions:
+        description: "OpenWrt release version override (comma-separated, e.g. 25.12.6; defaults to OPENWRT_VERSIONS in ci.yml)"
         required: false
         default: ""
       packages:
@@ -60,7 +59,7 @@ jobs:
   prepare-matrix:
     runs-on: ubuntu-latest
     outputs:
-      openwrt_series_list: ${{ steps.set.outputs.openwrt_series_list }}
+      openwrt_versions: ${{ steps.set.outputs.openwrt_versions }}
       packages: ${{ steps.set.outputs.packages }}
       targets: ${{ steps.set.outputs.targets }}
       deploy_pages: ${{ steps.set.outputs.deploy_pages }}
@@ -80,7 +79,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
-          INPUT_SERIES: ${{ github.event.inputs.openwrt_series }}
+          INPUT_VERSIONS: ${{ github.event.inputs.openwrt_versions }}
           INPUT_PACKAGES: ${{ github.event.inputs.packages }}
           INPUT_TARGETS: ${{ github.event.inputs.targets }}
           INPUT_DEPLOY: ${{ github.event.inputs.deploy_pages }}
@@ -88,13 +87,21 @@ jobs:
           INPUT_CTRLD_VERSION: ${{ github.event.inputs.ctrld_version }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          mapfile -t CI_VERSIONS < <(grep -E '^[[:space:]]*OPENWRT_VERSIONS:' .github/workflows/ci.yml | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?')
+
           RAW_VERSIONS=()
-          if [ -n "$INPUT_SERIES" ]; then
-            mapfile -t RAW_VERSIONS < <(printf '%s\n' "$INPUT_SERIES" | tr ',[]"' '\n' | awk 'NF')
+          if [ -n "$INPUT_VERSIONS" ]; then
+            mapfile -t RAW_VERSIONS < <(printf '%s\n' "$INPUT_VERSIONS" | tr ',[]"' '\n' | awk 'NF')
           elif [[ "${GITHUB_REF_NAME}" == openwrt-* ]]; then
-            RAW_VERSIONS=("${GITHUB_REF_NAME#openwrt-}")
+            branch_ver="${GITHUB_REF_NAME#openwrt-}"
+            for v in "${CI_VERSIONS[@]}"; do
+              if [ "$v" = "$branch_ver" ] || [[ "$v" == "${branch_ver}."* ]]; then
+                RAW_VERSIONS+=("$v")
+              fi
+            done
+            [ "${#RAW_VERSIONS[@]}" -gt 0 ] || RAW_VERSIONS=("$branch_ver")
           else
-            mapfile -t RAW_VERSIONS < <(grep -E '^[[:space:]]*OPENWRT_VERSIONS:' .github/workflows/ci.yml | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?')
+            RAW_VERSIONS=("${CI_VERSIONS[@]}")
           fi
 
           if [ "${#RAW_VERSIONS[@]}" -eq 0 ]; then
@@ -102,26 +109,45 @@ jobs:
             exit 1
           fi
 
+          VERSIONS_ARRAY=()
           SERIES_ARRAY=()
           for raw in "${RAW_VERSIONS[@]}"; do
-            if [[ "$raw" =~ ^([0-9]+\.[0-9]+)(\..*)?$ ]]; then
-              norm="${BASH_REMATCH[1]}"
-              if [[ ! " ${SERIES_ARRAY[*]} " == *" ${norm} "* ]]; then
-                SERIES_ARRAY+=("$norm")
+            if [[ "$raw" =~ ^([0-9]+\.[0-9]+)\.[0-9]+$ ]]; then
+              ver="$raw"
+              series="${BASH_REMATCH[1]}"
+            elif [[ "$raw" =~ ^([0-9]+\.[0-9]+)$ ]]; then
+              series="${BASH_REMATCH[1]}"
+              ver=""
+              for v in "${CI_VERSIONS[@]}"; do
+                if [[ "$v" == "${series}."* ]]; then
+                  ver="$v"
+                  break
+                fi
+              done
+              if [ -z "$ver" ]; then
+                echo "::error::OpenWrt series '${raw}' requires a full release version (e.g. ${raw}.6) for native SDK download"
+                exit 1
               fi
             else
-              echo "::error::Invalid OpenWrt version/series '${raw}' (expected major.minor or major.minor.patch)"
+              echo "::error::Invalid OpenWrt version '${raw}' (expected e.g. 25.12.6)"
               exit 1
+            fi
+            if [[ ! " ${VERSIONS_ARRAY[*]} " == *" ${ver} "* ]]; then
+              VERSIONS_ARRAY+=("$ver")
+            fi
+            if [[ ! " ${SERIES_ARRAY[*]} " == *" ${series} "* ]]; then
+              SERIES_ARRAY+=("$series")
             fi
           done
 
-          SERIES_JSON="["
-          for i in "${!SERIES_ARRAY[@]}"; do
-            [ "$i" -gt 0 ] && SERIES_JSON+=","
-            SERIES_JSON+="\"${SERIES_ARRAY[$i]}\""
+          VERSIONS_JSON="["
+          for i in "${!VERSIONS_ARRAY[@]}"; do
+            [ "$i" -gt 0 ] && VERSIONS_JSON+=","
+            VERSIONS_JSON+="\"${VERSIONS_ARRAY[$i]}\""
           done
-          SERIES_JSON+="]"
-          echo "Resolved OpenWrt series list: ${SERIES_JSON}"
+          VERSIONS_JSON+="]"
+          echo "Resolved OpenWrt versions: ${VERSIONS_JSON} (series: ${SERIES_ARRAY[*]})"
+
           PACKAGES="${INPUT_PACKAGES:-all}"
           TARGETS="${INPUT_TARGETS:-[\"mediatek/filogic\",\"mediatek/mt7622\"]}"
           DEPLOY="${INPUT_DEPLOY:-true}"
@@ -129,7 +155,7 @@ jobs:
           CTRLD_VER="${INPUT_CTRLD_VERSION:-latest}"
           CTRLD_VER="${CTRLD_VER#v}"
           if [ "$CTRLD_VER" = "latest" ]; then
-            TAG="$(curl -fsSL \
+            TAG="$(curl -fsSL --retry 3 --retry-delay 5 \
               -H "Accept: application/vnd.github+json" \
               -H "Authorization: Bearer ${GH_TOKEN}" \
               "https://api.github.com/repos/Control-D-Inc/ctrld/releases/latest" \
@@ -209,7 +235,7 @@ jobs:
             fi
           fi
 
-          echo "openwrt_series_list=${SERIES_JSON}" >> "$GITHUB_OUTPUT"
+          echo "openwrt_versions=${VERSIONS_JSON}" >> "$GITHUB_OUTPUT"
           echo "packages=${PACKAGES}" >> "$GITHUB_OUTPUT"
           echo "targets=${TARGETS}" >> "$GITHUB_OUTPUT"
           echo "deploy_pages=${DEPLOY}" >> "$GITHUB_OUTPUT"
@@ -224,15 +250,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        openwrt_series: ${{ fromJson(needs.prepare-matrix.outputs.openwrt_series_list) }}
+        openwrt_version: ${{ fromJson(needs.prepare-matrix.outputs.openwrt_versions) }}
         target: ${{ fromJson(needs.prepare-matrix.outputs.targets) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Build and sign OpenWrt ${{ matrix.openwrt_series }} APK v3 packages
+      - name: Install OpenWrt SDK host prerequisites
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gawk libncurses-dev zlib1g-dev zstd
+
+      - name: Build and sign OpenWrt ${{ matrix.openwrt_version }} APK v3 packages
         env:
-          SERIES: ${{ matrix.openwrt_series }}
+          OPENWRT_VERSION: ${{ matrix.openwrt_version }}
           PACKAGES: ${{ needs.prepare-matrix.outputs.packages }}
           CTRLD_VERSION: ${{ needs.prepare-matrix.outputs.ctrld_version }}
           APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
@@ -246,33 +275,32 @@ jobs:
 
           chmod +x scripts/build-apk.sh
           ./scripts/build-apk.sh \
-            --mode docker \
             --target "${{ matrix.target }}" \
             --package "${PACKAGES}" \
-            --openwrt-series "${SERIES}" \
+            --openwrt-version "${OPENWRT_VERSION}" \
             --ctrld-version "${CTRLD_VERSION}" \
             --export-apk-bin .build/apk-host \
             --no-cache
 
-          # Verify exported public signing key and host apk v3 tool exist
+          SERIES="$(printf '%s\n' "${OPENWRT_VERSION}" | awk -F. '{print $1 "." $2}')"
           test -n "$(find "dist/${SERIES}" -name 'public-key.pem' -print -quit)"
           test -x .build/apk-host
 
-          # Record sanitized target name for unique artifact naming (both mediatek/filogic and mediatek/mt7622 share aarch64_cortex-a53)
           TARGET_SLUG="$(printf '%s' "${{ matrix.target }}" | tr '/' '-')"
+          echo "SERIES=${SERIES}" >> "$GITHUB_ENV"
           echo "ARTIFACT_TARGET=${TARGET_SLUG}" >> "$GITHUB_ENV"
 
       - name: Upload target APK artifact
         uses: actions/upload-artifact@v7
         with:
-          name: apk-${{ matrix.openwrt_series }}-${{ env.ARTIFACT_TARGET }}
-          path: dist/${{ matrix.openwrt_series }}/**
+          name: apk-${{ env.SERIES }}-${{ env.ARTIFACT_TARGET }}
+          path: dist/${{ env.SERIES }}/**
           if-no-files-found: error
 
       - name: Upload static host apk v3 binary
         uses: actions/upload-artifact@v7
         with:
-          name: apk-host-${{ matrix.openwrt_series }}-${{ env.ARTIFACT_TARGET }}
+          name: apk-host-${{ env.SERIES }}-${{ env.ARTIFACT_TARGET }}
           path: .build/apk-host
           if-no-files-found: error
 
@@ -300,13 +328,13 @@ jobs:
           pattern: apk-host-*
           path: staging-tools
 
-      - name: Assemble, merge & sign GitHub Pages APK v3 feed
+      - name: Assemble, merge, sign & render GitHub Pages APK v3 feed
         env:
           KEEP_VERSIONS: ${{ needs.prepare-matrix.outputs.keep_versions }}
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
           APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
         run: |
-          mkdir -p keys public
+          mkdir -p keys
           (
             umask 077
             printf '%s\n' "$APK_SIGNING_PRIVATE_KEY" | tr -d '\r' > keys/private-key.pem
@@ -315,41 +343,14 @@ jobs:
 
           APK_HOST_BIN="$(find staging-tools -type f -name 'apk-host' | head -n 1)"
           test -n "$APK_HOST_BIN"
-          chmod +x "$APK_HOST_BIN"
-          chmod +x scripts/merge-feed.sh
+          chmod +x "$APK_HOST_BIN" scripts/publish-feed.sh
 
-          # Copy newly built APKs for every built OpenWrt series and publish feed ECDSA public key from keys/
-          for target_dir in staging/apk-*; do
-            [ -d "$target_dir" ] || continue
-            dir_base="${target_dir##*/apk-}"
-            series="${dir_base%%-*}"
-            for arch_dir in "${target_dir}"/*; do
-              [ -d "$arch_dir" ] || continue
-              arch="$(basename "$arch_dir")"
-              mkdir -p "public/${series}/${arch}"
-              cp -pf "${arch_dir}"/*.apk "public/${series}/${arch}/"
-            done
-          done
-          cp -f keys/public-key.pem public/public-key.pem
-
-          # Merge previously published APKs from live Pages feed, prune old versions, and re-sign packages.adb
-          for series_dir in public/*; do
-            [ -d "$series_dir" ] || continue
-            series="$(basename "$series_dir")"
-            for arch_dir in "${series_dir}"/*; do
-              [ -d "$arch_dir" ] || continue
-              arch="$(basename "$arch_dir")"
-              ./scripts/merge-feed.sh \
-                --feed-dir "$arch_dir" \
-                --upstream-url "${PAGES_BASE_URL%/}/${series}/${arch}" \
-                --apk-bin "$APK_HOST_BIN" \
-                --keep-versions "$KEEP_VERSIONS"
-            done
-          done
-
-          # Generate 3-level hierarchical static site (OpenWrt version -> architecture -> package list)
-          chmod +x scripts/generate-pages.sh
-          ./scripts/generate-pages.sh --public-dir public
+          ./scripts/publish-feed.sh \
+            --staging-dir staging \
+            --public-dir public \
+            --apk-bin "$APK_HOST_BIN" \
+            --upstream-base-url "$PAGES_BASE_URL" \
+            --keep-versions "$KEEP_VERSIONS"
 
           find public -maxdepth 3 | sort
 

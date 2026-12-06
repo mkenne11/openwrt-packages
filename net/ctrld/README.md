@@ -80,7 +80,7 @@ logread -e ctrld
 
 OpenWrt 24.10+ and 25.12 default `dnsmasq` to per-instance config directories (`/tmp/dnsmasq.<cfg>.d`), whereas `ctrld` expects `/tmp/dnsmasq.d/ctrld.conf` when configuring `dnsmasq` automatically.
 
-To avoid modifying another service's UCI configuration unexpectedly, `option fix_dnsmasq_confdir` defaults to `'0'`. To opt in (or pass `--fix-dnsmasq-confdir` to the installer scripts):
+To avoid modifying another service's UCI configuration unexpectedly, `option fix_dnsmasq_confdir` defaults to `'0'`. To opt in:
 
 ```sh
 uci set ctrld.main.fix_dnsmasq_confdir='1'

@@ -81,13 +81,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Build feed packages via OpenWrt ${{ matrix.openwrt_version }} Docker SDK
+      - name: Install OpenWrt SDK host prerequisites
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gawk libncurses-dev zlib1g-dev zstd
+
+      - name: Build feed packages via native OpenWrt ${{ matrix.openwrt_version }} SDK
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           chmod +x scripts/build-apk.sh
           ./scripts/build-apk.sh \
-            --mode docker \
             --openwrt-version "${{ matrix.openwrt_version }}" \
             --target "${{ matrix.target }}" \
             --package all \
