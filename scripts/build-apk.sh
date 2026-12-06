@@ -3,6 +3,7 @@
 # Automatically signs packages with keys/private-key.pem when present and writes outputs to dist/<series>/<arch>/.
 set -euo pipefail
 
+# Repository paths and default build configuration (JOBS/VERBOSE may be overridden via env)
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 
@@ -21,6 +22,7 @@ JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 VERBOSE="${VERBOSE:-0}"
 TMP_DIR=""
 
+# Print CLI usage and available options.
 usage() {
 	cat <<'EOF'
 Build OpenWrt 25.12+ APK v3 packages (.apk + packages.adb) into dist/<series>/<arch>/
@@ -41,10 +43,12 @@ Options:
 EOF
 }
 
+# Logging, error exit, and prerequisite command helpers.
 log() { printf '[build-apk] %s\n' "$*"; }
 die() { printf '[build-apk] ERROR: %s\n' "$*" >&2; exit 1; }
 require_cmd() { command -v "$1" >/dev/null 2>&1 || die "Required command not found: $1"; }
 
+# Remove temporary staging and curl config directories on exit.
 cleanup() {
 	if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
 		rm -rf "$TMP_DIR"
@@ -52,6 +56,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Read the primary OpenWrt release version from .github/workflows/ci.yml.
 default_openwrt_version() {
 	local ci_file="${REPO_ROOT}/.github/workflows/ci.yml" ver=""
 	if [ -f "$ci_file" ]; then
@@ -61,6 +66,7 @@ default_openwrt_version() {
 	printf '%s\n' "$ver"
 }
 
+# Parse and validate CLI flags, target/subtarget, OpenWrt version/series, and export paths.
 parse_args() {
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -94,6 +100,7 @@ parse_args() {
 	fi
 }
 
+# Query the GitHub API for the latest Control-D-Inc/ctrld release version tag.
 resolve_latest_ctrld_version() {
 	local -a curl_args=(-fsSL --retry 3 --retry-delay 5 -H "Accept: application/vnd.github+json")
 	[ "$FORCE_IPV4" -eq 1 ] && curl_args+=(-4)
@@ -107,6 +114,7 @@ resolve_latest_ctrld_version() {
 	printf '%s\n' "${tag#v}"
 }
 
+# Discover feed packages, validate requested names, and resolve the ctrld version if selected.
 resolve_packages() {
 	mapfile -t ALL_PKG_PATHS < <(
 		find "$REPO_ROOT" -mindepth 3 -maxdepth 3 -name Makefile \
@@ -155,6 +163,7 @@ resolve_packages() {
 	done
 }
 
+# Stage a clean copy of feed packages in a temp dir, applying ctrld overrides and PKG_RELEASE:=1.
 stage_feed() {
 	local dest="$1" rel_path pkg pkg_mk current_ver ctrld_mk
 	mkdir -p "$dest"
@@ -182,6 +191,7 @@ stage_feed() {
 	done
 }
 
+# Download, verify SHA-256, and extract (or reuse cached) native OpenWrt SDK tarball.
 prepare_sdk() {
 	local cmd
 	for cmd in curl tar sha256sum make zstd; do
@@ -229,6 +239,7 @@ prepare_sdk() {
 	fi
 }
 
+# Register feed, compile selected packages in the native SDK, sign/index APK v3 artifacts, and export to dist/.
 compile_and_export() {
 	local feed_src="$1" pkg pkg_mk apk_bin apk_host pkg_arch out_dir f
 	local -a go_pkgs=() make_opts=() apk_files=()
@@ -237,6 +248,7 @@ compile_and_export() {
 	cd "$SDK_DIR"
 	[ -x "./scripts/feeds" ] || die "./scripts/feeds not found in ${SDK_DIR}"
 
+	# Register staged feed via src-cpy and track openwrt-<series> branch for the packages feed
 	log "Registering feed '${FEED_NAME}' via src-cpy (packages feed -> openwrt-${OPENWRT_SERIES})..."
 	sed -E \
 		-e "/^src-(link|cpy)[[:space:]]+${FEED_NAME}[[:space:]]/d" \
@@ -245,6 +257,7 @@ compile_and_export() {
 	printf 'src-cpy %s %s\n' "$FEED_NAME" "$feed_src" >> feeds.conf
 	rm -rf "${SDK_DIR}/tmp/.packageinfo" "${SDK_DIR}/tmp/info"
 
+	# Update OpenWrt feeds and install base, Go toolchain, and selected feed packages
 	log "Updating OpenWrt feeds and installing dependencies..."
 	if grep -qE '^[[:space:]]*src-[^[:space:]]+([[:space:]]+--[^[:space:]]+)*[[:space:]]+base[[:space:]]' feeds.conf 2>/dev/null; then
 		./scripts/feeds update base packages "$FEED_NAME"
@@ -258,6 +271,7 @@ compile_and_export() {
 		./scripts/feeds install -f -p "$FEED_NAME" "$pkg"
 	done
 
+	# Write minimal APK v3 .config for selected packages and expand defaults
 	{
 		printf 'CONFIG_USE_APK=y\nCONFIG_ALL=n\nCONFIG_ALL_KMODS=n\nCONFIG_ALL_NONSHARED=n\nCONFIG_DEVEL=y\nCONFIG_SIGNED_PACKAGES=n\n'
 		for pkg in "${SELECTED_PKGS[@]}"; do
@@ -268,6 +282,7 @@ compile_and_export() {
 	make defconfig
 	grep -q '^CONFIG_USE_APK=y' .config || die "CONFIG_USE_APK=y is not active (requires OpenWrt 25.12+ SDK)"
 
+	# Download sources and compile each selected package (re-running with -j1 V=s on failure)
 	rm -rf "${SDK_DIR}"/bin/packages/*/"${FEED_NAME}"
 	for pkg in "${SELECTED_PKGS[@]}"; do
 		pkg_mk="$(find "$feed_src" -mindepth 3 -maxdepth 3 -path "*/${pkg}/Makefile" | head -n 1 || true)"
@@ -286,6 +301,7 @@ compile_and_export() {
 		fi
 	done
 
+	# Locate built .apk files and the SDK host apk v3 binary (optionally exporting static .apk.bin)
 	mapfile -t apk_files < <(find "${SDK_DIR}/bin/packages" -path "*/${FEED_NAME}/*.apk" -type f | sort)
 	[ "${#apk_files[@]}" -gt 0 ] || die "No .apk packages found under ${SDK_DIR}/bin/packages/*/${FEED_NAME}"
 
@@ -303,6 +319,7 @@ compile_and_export() {
 		log "Exported host apk binary to: ${EXPORT_APK_BIN}"
 	fi
 
+	# Copy artifacts to dist/<series>/<arch>/, sign packages + packages.adb when key exists, and write SHA256SUMS
 	out_dir="${REPO_ROOT}/dist/${OPENWRT_SERIES}/${pkg_arch}"
 	mkdir -p "$out_dir"
 	rm -f "${out_dir}"/*.apk "${out_dir}/packages.adb" "${out_dir}/SHA256SUMS" "${out_dir}/public-key.pem"
@@ -328,6 +345,7 @@ compile_and_export() {
 	ls -lh "$out_dir"
 }
 
+# Entrypoint orchestrating arg parsing, package resolution, staging, SDK setup, and build/export.
 main() {
 	parse_args "$@"
 	resolve_packages

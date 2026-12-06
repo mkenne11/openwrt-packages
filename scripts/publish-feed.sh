@@ -3,6 +3,7 @@
 set -euo pipefail
 shopt -s nullglob
 
+# Repository paths and default CLI configuration
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 
@@ -16,6 +17,7 @@ PUB_KEY="${REPO_ROOT}/keys/public-key.pem"
 KEYS_DIR=""
 TMP_DIR=""
 
+# Print CLI usage and options.
 usage() {
 	cat <<'EOF'
 Assemble newly built OpenWrt APK v3 packages into a GitHub Pages feed directory,
@@ -35,9 +37,11 @@ Options:
 EOF
 }
 
+# Prefixed logging and fatal error helpers.
 log() { printf '[publish-feed] %s\n' "$*"; }
 die() { printf '[publish-feed] ERROR: %s\n' "$*" >&2; exit 1; }
 
+# Remove temporary working directory on exit.
 cleanup() {
 	if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
 		rm -rf "$TMP_DIR"
@@ -45,6 +49,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Parse, normalize, and validate CLI flags and required paths.
 parse_args() {
 	while [ $# -gt 0 ]; do
 		case "$1" in
@@ -76,6 +81,7 @@ parse_args() {
 	UPSTREAM_BASE_URL="${UPSTREAM_BASE_URL%/}"
 }
 
+# Copy newly built CI .apk artifacts into public/<series>/<arch>/ and publish public-key.pem.
 stage_artifacts() {
 	if [ -n "$STAGING_DIR" ]; then
 		local target_dir dir_base series arch_dir arch
@@ -94,16 +100,19 @@ stage_artifacts() {
 			done
 		done
 	fi
+	# Isolate public signing key in a temporary keys directory for apk verify
 	if [ -f "$PUB_KEY" ]; then
 		cp -f "$PUB_KEY" "${PUBLIC_DIR}/public-key.pem"
 	fi
 }
 
+# Merge verified upstream APKs, prune old versions, and rebuild signed packages.adb + SHA256SUMS.
 merge_and_index_arch() {
 	local series="$1" arch="$2"
 	local feed_dir="${PUBLIC_DIR}/${series}/${arch}"
 	local upstream_url=""
 
+	# Fetch previously published APKs from the live feed, verifying SHA-256 and ECDSA signatures
 	if [ -n "$UPSTREAM_BASE_URL" ]; then
 		upstream_url="${UPSTREAM_BASE_URL}/${series}/${arch}"
 		local -A new_versions=()
@@ -159,6 +168,7 @@ merge_and_index_arch() {
 	local -a all_apks=("${feed_dir}"/*.apk)
 	[ "${#all_apks[@]}" -gt 0 ] || die "No .apk files found in ${feed_dir}"
 
+	# Retain only the newest KEEP_VERSIONS packages per package name
 	if [ "$KEEP_VERSIONS" -gt 0 ]; then
 		local -A seen=()
 		local base pkg_name count
@@ -178,6 +188,7 @@ merge_and_index_arch() {
 		done < <(find "$feed_dir" -maxdepth 1 -type f -name '*.apk' -printf '%f\n' | sort -V -r)
 	fi
 
+	# Rebuild packages.adb (signed and verified when keys exist) and regenerate SHA256SUMS
 	local -a retained=("${feed_dir}"/*.apk)
 	[ "${#retained[@]}" -gt 0 ] || die "No .apk files remaining in ${feed_dir} after pruning"
 
@@ -197,12 +208,14 @@ merge_and_index_arch() {
 	)
 }
 
+# Escape HTML special characters (&, <, >, ") for safe template interpolation.
 html_escape() {
 	local s="$1"
 	s="${s//&/&amp;}"; s="${s//</&lt;}"; s="${s//>/&gt;}"; s="${s//\"/&quot;}"
 	printf '%s' "$s"
 }
 
+# Wrap stdin HTML body in the shared document template and write to out_file.
 render_page() {
 	local out_file="$1" title
 	title="$(html_escape "$2")"
@@ -235,6 +248,7 @@ HTML
 	} > "$out_file"
 }
 
+# Render an unordered HTML list of directory links from arguments.
 render_link_list() {
 	local item item_esc
 	printf '  <ul>\n'
@@ -245,6 +259,7 @@ render_link_list() {
 	printf '  </ul>\n'
 }
 
+# Generate Level 3 index: per-architecture package table with IEC sizes and UTC build dates.
 generate_arch_page() {
 	local series="$1" arch="$2"
 	local arch_dir="${PUBLIC_DIR}/${series}/${arch}"
@@ -273,10 +288,12 @@ HTML
 	} | render_page "${arch_dir}/index.html" "OpenWrt ${series} / ${arch} — APK v3 Package Feed"
 }
 
+# Entrypoint coordinating staging, per-arch merge/indexing, and 3-level HTML page generation.
 main() {
 	parse_args "$@"
 	TMP_DIR="$(mktemp -d)"
 
+	# Isolate public signing key in a temporary keys directory for apk verify
 	if [ -f "$PUB_KEY" ]; then
 		KEYS_DIR="${TMP_DIR}/keys"
 		mkdir -p "$KEYS_DIR"
@@ -285,6 +302,7 @@ main() {
 
 	stage_artifacts
 
+	# Discover OpenWrt major.minor series directories under public/
 	local -a series_list=() arch_list=()
 	mapfile -t series_list < <(
 		find "$PUBLIC_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' \
@@ -292,6 +310,7 @@ main() {
 	)
 	[ "${#series_list[@]}" -gt 0 ] || die "No OpenWrt major.minor directories found in ${PUBLIC_DIR}"
 
+	# Process each series/arch and render Level 3 (arch) and Level 2 (series) index pages
 	local series arch series_esc
 	for series in "${series_list[@]}"; do
 		mapfile -t arch_list < <(
@@ -311,6 +330,7 @@ main() {
 		} | render_page "${PUBLIC_DIR}/${series}/index.html" "OpenWrt ${series} — APK v3 Package Feed"
 	done
 
+	# Render Level 1 root index page listing all OpenWrt series
 	{
 		printf '  <h1>OpenWrt APK v3 Package Feed</h1>\n'
 		printf '  <p>Public signing key: <a href="public-key.pem">public-key.pem</a></p>\n'
