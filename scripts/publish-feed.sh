@@ -63,15 +63,18 @@ parse_args() {
 		esac
 	done
 
+	# Ensure --public-dir is provided, created, and resolved to an absolute path
 	[ -n "$PUBLIC_DIR" ] || die "--public-dir is required"
 	mkdir -p "$PUBLIC_DIR"
 	PUBLIC_DIR="$(cd -- "$PUBLIC_DIR" && pwd)"
 
+	# Validate optional --staging-dir and resolve to an absolute path
 	if [ -n "$STAGING_DIR" ]; then
 		[ -d "$STAGING_DIR" ] || die "Staging directory not found: ${STAGING_DIR}"
 		STAGING_DIR="$(cd -- "$STAGING_DIR" && pwd)"
 	fi
 
+	# Validate --apk-bin, --keep-versions integer, and strip trailing slash from upstream URL
 	[ -n "$APK_BIN" ] && [ -x "$APK_BIN" ] || die "Executable --apk-bin path is required"
 	APK_BIN="$(cd -- "$(dirname -- "$APK_BIN")" && pwd)/$(basename -- "$APK_BIN")"
 
@@ -100,7 +103,7 @@ stage_artifacts() {
 			done
 		done
 	fi
-	# Isolate public signing key in a temporary keys directory for apk verify
+	# Publish public signing key at the feed root
 	if [ -f "$PUB_KEY" ]; then
 		cp -f "$PUB_KEY" "${PUBLIC_DIR}/public-key.pem"
 	fi
@@ -121,9 +124,11 @@ merge_and_index_arch() {
 			new_base="$(basename -- "$new_apk")"
 			new_versions["${new_base%-r*.apk}"]="$new_base"
 		done
-
+		
 		local upstream_sums="${TMP_DIR}/${series}-${arch}.SHA256SUMS" http_code
 		http_code="$(curl -sSL --retry 3 --retry-delay 5 -w '%{http_code}' -o "$upstream_sums" "${upstream_url}/SHA256SUMS" || printf '000')"
+		
+		# Download, verify (SHA-256 + ECDSA), and retain prior APKs not superseded by newly built ones
 		if [ "$http_code" = "200" ] && [ -s "$upstream_sums" ]; then
 			log "Merging upstream packages from ${upstream_url}/SHA256SUMS"
 			local expected_sha fname upstream_pv dl_tmp actual_sha
@@ -174,11 +179,13 @@ merge_and_index_arch() {
 		local base pkg_name count
 		while IFS= read -r base; do
 			[ -n "$base" ] || continue
+			# Extract base package name by stripping -<version>-r<release>.apk suffix
 			if [[ "$base" =~ ^(.+)-[0-9][0-9A-Za-z._~+]*-r[0-9]+\.apk$ ]]; then
 				pkg_name="${BASH_REMATCH[1]}"
 			else
 				pkg_name="${base%.apk}"
 			fi
+			# Increment per-package counter (newest first) and delete versions beyond KEEP_VERSIONS
 			count=$(( ${seen[$pkg_name]:-0} + 1 ))
 			seen["$pkg_name"]="$count"
 			if [ "$count" -gt "$KEEP_VERSIONS" ]; then
@@ -275,6 +282,7 @@ generate_arch_page() {
     <thead><tr><th>Package</th><th class="num">Size</th><th class="date">Build Date (UTC)</th></tr></thead>
     <tbody>
 HTML
+		# Emit one HTML table row per .apk sorted newest-first with IEC size and UTC mtime
 		while IFS= read -r apk_file; do
 			[ -n "$apk_file" ] || continue
 			apk_path="${arch_dir}/${apk_file}"

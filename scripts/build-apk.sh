@@ -82,6 +82,7 @@ parse_args() {
 		esac
 	done
 
+	# Validate target/subtarget and split into TARGET and SUBTARGET
 	case "$TARGET_SPEC" in
 		mediatek/filogic|mediatek/mt7622)
 			TARGET="${TARGET_SPEC%%/*}"
@@ -90,6 +91,7 @@ parse_args() {
 		*) die "Unsupported --target '${TARGET_SPEC}': only 'mediatek/filogic' and 'mediatek/mt7622' are supported" ;;
 	esac
 
+	# Resolve default OpenWrt version, derive major.minor series, and normalize export path
 	[ -n "$OPENWRT_VERSION" ] || OPENWRT_VERSION="$(default_openwrt_version)"
 	[[ "$OPENWRT_VERSION" =~ ^([0-9]+\.[0-9]+)(\.[0-9]+)?$ ]] \
 		|| die "Invalid --openwrt-version '${OPENWRT_VERSION}' (expected e.g. 25.12.6)"
@@ -126,12 +128,14 @@ resolve_packages() {
 	)
 	[ "${#ALL_PKG_PATHS[@]}" -gt 0 ] || die "No OpenWrt packages found under ${REPO_ROOT}/<category>/<package>/Makefile"
 
+	# Index discovered package basenames for lookup validation
 	local -A avail=()
 	local p req pkg
 	for p in "${ALL_PKG_PATHS[@]}"; do
 		avail["$(basename "$p")"]=1
 	done
 
+	# Expand 'all' or validate comma-separated requested package names
 	SELECTED_PKGS=()
 	if [ "$PACKAGES_SPEC" = "all" ]; then
 		for p in "${ALL_PKG_PATHS[@]}"; do
@@ -148,6 +152,7 @@ resolve_packages() {
 
 	log "Feed '${FEED_NAME}' packages to build: ${SELECTED_PKGS[*]}"
 
+	# Resolve ctrld version ('pinned', explicit, or latest GitHub release) when ctrld is selected
 	for pkg in "${SELECTED_PKGS[@]}"; do
 		if [ "$pkg" = "ctrld" ]; then
 			if [ "$CTRLD_VERSION" = "pinned" ]; then
@@ -172,6 +177,7 @@ stage_feed() {
 		cp -a "${REPO_ROOT}/${rel_path}" "${dest}/${rel_path}"
 	done
 
+	# Apply ctrld version override (and set PKG_HASH:=skip if version differs from pinned Makefile)
 	ctrld_mk="${dest}/net/ctrld/Makefile"
 	if [ -n "$CTRLD_VERSION" ] && [ -f "$ctrld_mk" ]; then
 		current_ver="$(sed -nE 's|^PKG_VERSION:=(.*)$|\1|p' "$ctrld_mk" | head -n 1)"
@@ -183,6 +189,7 @@ stage_feed() {
 		fi
 	fi
 
+	# Enforce PKG_RELEASE:=1 on all selected packages so builds publish as <version>-r1
 	for pkg in "${SELECTED_PKGS[@]}"; do
 		pkg_mk="$(find "$dest" -mindepth 3 -maxdepth 3 -path "*/${pkg}/Makefile" | head -n 1 || true)"
 		if [ -n "$pkg_mk" ]; then
@@ -197,7 +204,7 @@ prepare_sdk() {
 	for cmd in curl tar sha256sum make zstd; do
 		require_cmd "$cmd"
 	done
-
+	# Fetch target sha256sums metadata from downloads.openwrt.org
 	local base_url="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/${TARGET}/${SUBTARGET}"
 	local cache_root="${REPO_ROOT}/.build/sdk/${OPENWRT_VERSION}/${TARGET}-${SUBTARGET}"
 	local sums_file="${cache_root}/sha256sums"
@@ -207,6 +214,7 @@ prepare_sdk() {
 	curl -fsSL --retry 3 --retry-delay 5 "${base_url}/sha256sums" -o "$sums_file" \
 		|| die "Failed to fetch ${base_url}/sha256sums (verify --openwrt-version and --target)"
 
+	# Parse SDK tarball filename and expected SHA-256 hash from sha256sums
 	local sdk_sha="" sdk_archive=""
 	read -r sdk_sha sdk_archive < <(
 		awk -v prefix="openwrt-sdk-${OPENWRT_VERSION}-" '
@@ -214,7 +222,7 @@ prepare_sdk() {
 		' "$sums_file"
 	) || true
 	[ -n "$sdk_archive" ] || die "Could not locate openwrt-sdk-${OPENWRT_VERSION} tarball in sha256sums"
-
+	# Download (or reuse cached) SDK tarball, verify SHA-256, and extract into SDK_DIR
 	local archive_path="${cache_root}/${sdk_archive}"
 	if [ "$USE_CACHE" -eq 0 ] || [ ! -f "$archive_path" ]; then
 		log "Downloading ${sdk_archive}..."
@@ -225,7 +233,7 @@ prepare_sdk() {
 
 	log "Verifying SHA-256 checksum for ${sdk_archive}..."
 	printf '%s  %s\n' "$sdk_sha" "$archive_path" | sha256sum -c -
-
+	# Extract SDK tarball into SDK_DIR when uncached or missing
 	SDK_DIR="${cache_root}/sdk"
 	if [ "$USE_CACHE" -eq 0 ] || [ ! -d "${SDK_DIR}/scripts" ]; then
 		log "Extracting SDK into ${SDK_DIR}..."
@@ -265,6 +273,7 @@ compile_and_export() {
 	else
 		./scripts/feeds update packages "$FEED_NAME"
 	fi
+	# Install required Go toolchain version(s) from packages feed and selected custom packages
 	mapfile -t go_pkgs < <(sed -nE 's/^PKG_BUILD_DEPENDS:=//p' "${feed_src}"/*/*/Makefile 2>/dev/null | grep -oE 'golang[0-9.]*' | sort -u)
 	./scripts/feeds install -p packages "${go_pkgs[@]:-golang}"
 	for pkg in "${SELECTED_PKGS[@]}"; do
@@ -305,11 +314,13 @@ compile_and_export() {
 	mapfile -t apk_files < <(find "${SDK_DIR}/bin/packages" -path "*/${FEED_NAME}/*.apk" -type f | sort)
 	[ "${#apk_files[@]}" -gt 0 ] || die "No .apk packages found under ${SDK_DIR}/bin/packages/*/${FEED_NAME}"
 
+	# Derive package architecture from output path and locate host apk binary
 	pkg_arch="$(basename "$(dirname "$(dirname "${apk_files[0]}")")")"
 	apk_bin="${SDK_DIR}/staging_dir/host/bin/apk"
 	[ -x "$apk_bin" ] || apk_bin="$(command -v apk || true)"
 	[ -x "$apk_bin" ] || die "Host apk binary not found in SDK"
 
+	# Export the SDK's static host apk binary when --export-apk-bin is set
 	if [ -n "$EXPORT_APK_BIN" ]; then
 		apk_host="$(dirname "$apk_bin")/.apk.bin"
 		[ -x "$apk_host" ] || apk_host="$apk_bin"
@@ -325,6 +336,7 @@ compile_and_export() {
 	rm -f "${out_dir}"/*.apk "${out_dir}/packages.adb" "${out_dir}/SHA256SUMS" "${out_dir}/public-key.pem"
 	cp -f "${apk_files[@]}" "${out_dir}/"
 
+	# Sign .apk packages and build packages.adb (signed with SIGN_KEY if present, else unsigned)
 	cd "$out_dir"
 	if [ -n "$SIGN_KEY" ]; then
 		log "Signing .apk package(s) and generating signed packages.adb..."
@@ -340,6 +352,7 @@ compile_and_export() {
 		"$apk_bin" mkndx --allow-untrusted --output packages.adb ./*.apk
 	fi
 
+	# Write SHA256SUMS manifest and list generated artifacts
 	sha256sum ./*.apk packages.adb > SHA256SUMS
 	log "Success! Package(s) generated in ${out_dir} (arch=${pkg_arch}):"
 	ls -lh "$out_dir"
