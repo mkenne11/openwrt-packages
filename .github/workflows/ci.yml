@@ -19,9 +19,12 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       openwrt_versions: ${{ steps.versions.outputs.openwrt_versions }}
+      packages: ${{ steps.changes.outputs.packages }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
@@ -66,39 +69,72 @@ jobs:
           echo "Configured OpenWrt build versions: ${JSON}"
           echo "openwrt_versions=${JSON}" >> "$GITHUB_OUTPUT"
 
-  build-test:
-    name: OpenWrt ${{ matrix.openwrt_version }} SDK Feed Compile Test (${{ matrix.target }})
-    needs: lint
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        openwrt_version: ${{ fromJson(needs.lint.outputs.openwrt_versions) }}
-        target:
-          - mediatek/filogic
-          - mediatek/mt7622
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install OpenWrt SDK host prerequisites
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gawk libncurses-dev zlib1g-dev zstd
-
-      - name: Build feed packages via native OpenWrt ${{ matrix.openwrt_version }} SDK
+      - name: Detect changed packages
+        id: changes
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
-          chmod +x scripts/build-apk.sh
-          ./scripts/build-apk.sh \
-            --openwrt-version "${{ matrix.openwrt_version }}" \
-            --target "${{ matrix.target }}" \
-            --package all \
-            --no-cache
+          BASE_SHA=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            BASE_SHA="$PR_BASE_SHA"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [[ ! "$PUSH_BEFORE_SHA" =~ ^0+$ ]]; then
+            BASE_SHA="$PUSH_BEFORE_SHA"
+          fi
 
-      - name: Verify generated APK v3 artifacts
-        run: |
-          SERIES="$(printf '%s\n' "${{ matrix.openwrt_version }}" | awk -F. '{print $1 "." $2}')"
-          ls -lh "dist/${SERIES}/aarch64_cortex-a53/"
-          test -f "dist/${SERIES}/aarch64_cortex-a53/packages.adb"
-          test -f "dist/${SERIES}/aarch64_cortex-a53/SHA256SUMS"
-          (cd "dist/${SERIES}/aarch64_cortex-a53" && sha256sum -c SHA256SUMS)
+          if [ -z "$BASE_SHA" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "Base commit unavailable; building all feed packages."
+            echo "packages=all" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          mapfile -t CHANGED_FILES < <(git diff --name-only "${BASE_SHA}...HEAD")
+          if [ "${#CHANGED_FILES[@]}" -eq 0 ]; then
+            echo "No changed files detected; skipping SDK compile test."
+            echo "packages=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          for f in "${CHANGED_FILES[@]}"; do
+            case "$f" in
+              scripts/*|.github/workflows/*|Makefile|keys/*)
+                echo "Shared build/workflow file changed (${f}); building all feed packages."
+                echo "packages=all" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+            esac
+          done
+
+          mapfile -t ALL_PKG_PATHS < <(make -s list-packages)
+          CHANGED_PKGS=()
+          for pkg_path in "${ALL_PKG_PATHS[@]}"; do
+            pkg_name="$(basename "$pkg_path")"
+            for f in "${CHANGED_FILES[@]}"; do
+              if [[ "$f" == "${pkg_path}/"* ]]; then
+                if [[ ! " ${CHANGED_PKGS[*]} " == *" ${pkg_name} "* ]]; then
+                  CHANGED_PKGS+=("$pkg_name")
+                fi
+                break
+              fi
+            done
+          done
+
+          if [ "${#CHANGED_PKGS[@]}" -eq 0 ]; then
+            echo "No package or build files changed; skipping SDK compile test."
+            echo "packages=" >> "$GITHUB_OUTPUT"
+          else
+            PKG_CSV="$(IFS=','; echo "${CHANGED_PKGS[*]}")"
+            echo "Changed package(s) to compile-test: ${PKG_CSV}"
+            echo "packages=${PKG_CSV}" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-test:
+    name: SDK Feed Compile Test
+    needs: lint
+    if: needs.lint.outputs.packages != ''
+    uses: ./.github/workflows/build-packages.yml
+    with:
+      openwrt_versions: ${{ needs.lint.outputs.openwrt_versions }}
+      packages: ${{ needs.lint.outputs.packages }}
+      sign_and_upload: false

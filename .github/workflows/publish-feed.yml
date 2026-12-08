@@ -13,6 +13,7 @@ on:
       - "keys/public-key.pem"
       - "scripts/build-apk.sh"
       - "scripts/publish-feed.sh"
+      - ".github/workflows/build-packages.yml"
       - ".github/workflows/ci.yml"
       - ".github/workflows/publish-feed.yml"
   schedule:
@@ -41,10 +42,18 @@ on:
         description: "Max package versions to retain per package in feed (0 = keep all)"
         required: false
         default: "5"
-      ctrld_version:
-        description: "Control-D-Inc/ctrld release version to build ('latest' resolves newest release tag)"
+      version_mode:
+        description: "Default package version resolution mode"
+        type: choice
+        options:
+          - latest
+          - pinned
         required: false
         default: "latest"
+      package_versions:
+        description: "Optional per-package version overrides (comma-separated pkg=ver, e.g. ctrld=1.5.12,caddy=2.9.1)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -64,11 +73,14 @@ jobs:
       targets: ${{ steps.set.outputs.targets }}
       deploy_pages: ${{ steps.set.outputs.deploy_pages }}
       keep_versions: ${{ steps.set.outputs.keep_versions }}
-      ctrld_version: ${{ steps.set.outputs.ctrld_version }}
+      version_mode: ${{ steps.set.outputs.version_mode }}
+      package_versions: ${{ steps.set.outputs.package_versions }}
       should_build: ${{ steps.set.outputs.should_build }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Configure GitHub Pages
         id: pages
@@ -78,15 +90,18 @@ jobs:
       - id: set
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
           INPUT_VERSIONS: ${{ github.event.inputs.openwrt_versions }}
           INPUT_PACKAGES: ${{ github.event.inputs.packages }}
           INPUT_TARGETS: ${{ github.event.inputs.targets }}
           INPUT_DEPLOY: ${{ github.event.inputs.deploy_pages }}
           INPUT_KEEP_VERSIONS: ${{ github.event.inputs.keep_versions }}
-          INPUT_CTRLD_VERSION: ${{ github.event.inputs.ctrld_version }}
+          INPUT_VERSION_MODE: ${{ github.event.inputs.version_mode }}
+          INPUT_PACKAGE_VERSIONS: ${{ github.event.inputs.package_versions }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Resolve OpenWrt release versions and major.minor series
           mapfile -t CI_VERSIONS < <(grep -E '^[[:space:]]*OPENWRT_VERSIONS:' .github/workflows/ci.yml | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?')
 
           RAW_VERSIONS=()
@@ -132,12 +147,8 @@ jobs:
               echo "::error::Invalid OpenWrt version '${raw}' (expected e.g. 25.12.6)"
               exit 1
             fi
-            if [[ ! " ${VERSIONS_ARRAY[*]} " == *" ${ver} "* ]]; then
-              VERSIONS_ARRAY+=("$ver")
-            fi
-            if [[ ! " ${SERIES_ARRAY[*]} " == *" ${series} "* ]]; then
-              SERIES_ARRAY+=("$series")
-            fi
+            [[ " ${VERSIONS_ARRAY[*]} " == *" ${ver} "* ]] || VERSIONS_ARRAY+=("$ver")
+            [[ " ${SERIES_ARRAY[*]} " == *" ${series} "* ]] || SERIES_ARRAY+=("$series")
           done
 
           VERSIONS_JSON="["
@@ -148,48 +159,103 @@ jobs:
           VERSIONS_JSON+="]"
           echo "Resolved OpenWrt versions: ${VERSIONS_JSON} (series: ${SERIES_ARRAY[*]})"
 
-          PACKAGES="${INPUT_PACKAGES:-all}"
           TARGETS="${INPUT_TARGETS:-[\"mediatek/filogic\",\"mediatek/mt7622\"]}"
           DEPLOY="${INPUT_DEPLOY:-true}"
           KEEP_VERSIONS="${INPUT_KEEP_VERSIONS:-5}"
-          CTRLD_VER="${INPUT_CTRLD_VERSION:-latest}"
-          CTRLD_VER="${CTRLD_VER#v}"
-          if [ "$CTRLD_VER" = "latest" ]; then
-            TAG="$(curl -fsSL --retry 3 --retry-delay 5 \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer ${GH_TOKEN}" \
-              "https://api.github.com/repos/Control-D-Inc/ctrld/releases/latest" \
-              | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
-            if [ -z "$TAG" ]; then
-              echo "::error::Failed to resolve latest release tag from Control-D-Inc/ctrld"
-              exit 1
-            fi
-            CTRLD_VER="${TAG#v}"
-          fi
-          echo "Resolved Control-D-Inc/ctrld version: ${CTRLD_VER}"
+          VERSION_MODE="${INPUT_VERSION_MODE:-latest}"
 
-          SHOULD_BUILD="true"
+          # Discover all feed packages and index by package name
+          mapfile -t ALL_PKG_PATHS < <(make -s list-packages)
+          declare -A PKG_PATH=()
+          ALL_PKGS=()
+          for p in "${ALL_PKG_PATHS[@]}"; do
+            [ -n "$p" ] || continue
+            name="$(basename "$p")"
+            PKG_PATH["$name"]="$p"
+            ALL_PKGS+=("$name")
+          done
+          [ "${#ALL_PKGS[@]}" -gt 0 ] || { echo "::error::No feed packages discovered"; exit 1; }
+
+          # Determine candidate packages based on trigger event
+          CANDIDATE_PKGS=()
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_PACKAGES" ] && [ "$INPUT_PACKAGES" != "all" ]; then
+            IFS=',' read -r -a CANDIDATE_PKGS <<< "$INPUT_PACKAGES"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [[ ! "$PUSH_BEFORE_SHA" =~ ^0+$ ]] && git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
+            mapfile -t CHANGED_FILES < <(git diff --name-only "${PUSH_BEFORE_SHA}...HEAD")
+            BUILD_ALL=0
+            for f in "${CHANGED_FILES[@]}"; do
+              case "$f" in
+                scripts/*|.github/workflows/*|keys/*) BUILD_ALL=1; break ;;
+              esac
+            done
+            if [ "$BUILD_ALL" -eq 1 ]; then
+              CANDIDATE_PKGS=("${ALL_PKGS[@]}")
+            else
+              for name in "${ALL_PKGS[@]}"; do
+                for f in "${CHANGED_FILES[@]}"; do
+                  if [[ "$f" == "${PKG_PATH[$name]}/"* ]]; then
+                    CANDIDATE_PKGS+=("$name")
+                    break
+                  fi
+                done
+              done
+            fi
+          else
+            CANDIDATE_PKGS=("${ALL_PKGS[@]}")
+          fi
+
+          # Parse optional per-package version overrides (pkg=ver,...)
+          declare -A OVERRIDES=()
+          if [ -n "$INPUT_PACKAGE_VERSIONS" ]; then
+            IFS=',' read -r -a OVR_ITEMS <<< "$INPUT_PACKAGE_VERSIONS"
+            for item in "${OVR_ITEMS[@]}"; do
+              [ -n "$item" ] || continue
+              OVERRIDES["${item%%=*}"]="${item#*=}"
+            done
+          fi
+
+          # Resolve target version for each candidate package from overrides, GitHub releases, or pinned Makefile
+          declare -A RESOLVED_VER=()
+          for pkg in "${CANDIDATE_PKGS[@]}"; do
+            [ -n "${PKG_PATH[$pkg]:-}" ] || { echo "::error::Unknown package '${pkg}'"; exit 1; }
+            mk="${PKG_PATH[$pkg]}/Makefile"
+            pinned_ver="$(sed -nE 's|^PKG_VERSION:=(.*)$|\1|p' "$mk" | head -n 1)"
+            ovr="${OVERRIDES[$pkg]:-}"
+            ovr="${ovr#v}"
+
+            if [ "$ovr" = "pinned" ] || { [ -z "$ovr" ] && [ "$VERSION_MODE" = "pinned" ]; }; then
+              ver="$pinned_ver"
+            elif [ "$ovr" = "latest" ] || { [ -z "$ovr" ] && [ "$VERSION_MODE" = "latest" ]; }; then
+              repo="$(sed -nE \
+                -e 's|^[[:space:]]*PKG_SOURCE_URL:=.*(codeload\.)?github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+).*|\2|p' \
+                -e 's|^[[:space:]]*URL:=.*github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+).*|\1|p' \
+                "$mk" | head -n 1 || true)"
+              repo="${repo%.git}"
+              if [ -n "$repo" ]; then
+                tag="$(curl -fsSL --retry 3 --retry-delay 5 \
+                  -H "Accept: application/vnd.github+json" \
+                  -H "Authorization: Bearer ${GH_TOKEN}" \
+                  "https://api.github.com/repos/${repo}/releases/latest" \
+                  | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
+                [ -n "$tag" ] || { echo "::error::Failed to resolve latest release tag for ${pkg} (github.com/${repo})"; exit 1; }
+                ver="${tag#v}"
+              else
+                ver="$pinned_ver"
+              fi
+            else
+              ver="$ovr"
+            fi
+            RESOLVED_VER["$pkg"]="$ver"
+            echo "Resolved ${pkg} version: ${ver}"
+          done
+
+          # On scheduled runs, keep only packages missing from the live GitHub Pages feed
+          BUILD_PKGS=("${CANDIDATE_PKGS[@]}")
           if [ "$EVENT_NAME" = "schedule" ]; then
             BASE_URL="${PAGES_BASE_URL%/}"
             if [ -z "$BASE_URL" ]; then
               echo "::warning::GitHub Pages base URL is empty; proceeding with scheduled build"
             else
-              EXPECTED_APKS=()
-              while IFS= read -r pkg_path; do
-                [ -n "$pkg_path" ] || continue
-                mk="${pkg_path}/Makefile"
-                pkg_name="$(sed -nE 's|^PKG_NAME:=(.*)$|\1|p' "$mk" | head -n 1)"
-                [ -n "$pkg_name" ] || pkg_name="$(basename "$pkg_path")"
-                if [ "$pkg_name" = "ctrld" ]; then
-                  pkg_ver="$CTRLD_VER"
-                else
-                  pkg_ver="$(sed -nE 's|^PKG_VERSION:=(.*)$|\1|p' "$mk" | head -n 1)"
-                fi
-                if [ -n "$pkg_ver" ]; then
-                  EXPECTED_APKS+=("${pkg_name}-${pkg_ver}-r1.apk")
-                fi
-              done < <(make -s list-packages)
-
               ARCHS=()
               while IFS= read -r target; do
                 case "$target" in
@@ -201,108 +267,90 @@ jobs:
                 fi
               done < <(printf '%s\n' "$TARGETS" | tr -d '[]"' | tr ',' '\n')
 
-              if [ "${#EXPECTED_APKS[@]}" -gt 0 ] && [ "${#ARCHS[@]}" -gt 0 ]; then
-                ALL_PRESENT=1
-                TMP_SUMS="$(mktemp)"
-                trap 'rm -f "$TMP_SUMS"' EXIT
+              if [ "${#ARCHS[@]}" -gt 0 ]; then
+                TMP_DIR="$(mktemp -d)"
+                trap 'rm -rf "$TMP_DIR"' EXIT
+                declare -A SUMS_FILES=()
+                INDEX_MISSING=0
                 for series in "${SERIES_ARRAY[@]}"; do
                   for arch in "${ARCHS[@]}"; do
-                    FEED_ARCH_URL="${BASE_URL}/${series}/${arch}"
-                    HTTP_CODE="$(curl -sSL -w '%{http_code}' -o "$TMP_SUMS" "${FEED_ARCH_URL}/SHA256SUMS" || printf '000')"
-                    if [ "$HTTP_CODE" != "200" ] || [ ! -s "$TMP_SUMS" ]; then
-                      echo "No existing feed index at ${FEED_ARCH_URL}/SHA256SUMS (HTTP ${HTTP_CODE}); build required."
-                      ALL_PRESENT=0
+                    sums_path="${TMP_DIR}/${series}-${arch}.SHA256SUMS"
+                    http_code="$(curl -sSL -w '%{http_code}' -o "$sums_path" "${BASE_URL}/${series}/${arch}/SHA256SUMS" || printf '000')"
+                    if [ "$http_code" != "200" ] || [ ! -s "$sums_path" ]; then
+                      echo "No existing feed index at ${BASE_URL}/${series}/${arch}/SHA256SUMS (HTTP ${http_code}); full build required."
+                      INDEX_MISSING=1
                       break 2
                     fi
-                    for apk_name in "${EXPECTED_APKS[@]}"; do
-                      if awk -v f="$apk_name" '{ name=$2; sub(/^\*/, "", name); sub(/^\.\//, "", name); if (name == f) found=1 } END { exit !found }' "$TMP_SUMS" \
-                        && curl -fsSLI "${FEED_ARCH_URL}/${apk_name}" >/dev/null 2>&1; then
-                        echo "Already published: ${FEED_ARCH_URL}/${apk_name}"
-                      else
-                        echo "Missing in feed: ${FEED_ARCH_URL}/${apk_name}; build required."
-                        ALL_PRESENT=0
-                        break 3
-                      fi
-                    done
+                    SUMS_FILES["${series}/${arch}"]="$sums_path"
                   done
                 done
 
-                if [ "$ALL_PRESENT" -eq 1 ]; then
-                  SHOULD_BUILD="false"
-                  echo "::notice::All target packages (${EXPECTED_APKS[*]}) already exist in GitHub Pages feed; skipping scheduled build and publish."
+                if [ "$INDEX_MISSING" -eq 0 ]; then
+                  BUILD_PKGS=()
+                  for pkg in "${CANDIDATE_PKGS[@]}"; do
+                    apk_name="${pkg}-${RESOLVED_VER[$pkg]}-r1.apk"
+                    missing=0
+                    for series in "${SERIES_ARRAY[@]}"; do
+                      for arch in "${ARCHS[@]}"; do
+                        sums_path="${SUMS_FILES[${series}/${arch}]}"
+                        feed_url="${BASE_URL}/${series}/${arch}"
+                        if ! awk -v f="$apk_name" '{ name=$2; sub(/^\*/, "", name); sub(/^\.\//, "", name); if (name == f) found=1 } END { exit !found }' "$sums_path" \
+                          || ! curl -fsSLI "${feed_url}/${apk_name}" >/dev/null 2>&1; then
+                          echo "Missing in feed: ${feed_url}/${apk_name}; scheduling build for ${pkg}."
+                          missing=1
+                          break 2
+                        fi
+                      done
+                    done
+                    if [ "$missing" -eq 1 ]; then
+                      BUILD_PKGS+=("$pkg")
+                    else
+                      echo "Already published: ${apk_name}"
+                    fi
+                  done
                 fi
               fi
             fi
           fi
 
+          SHOULD_BUILD="true"
+          FINAL_PACKAGES=""
+          FINAL_PKG_VERSIONS=""
+          if [ "${#BUILD_PKGS[@]}" -eq 0 ]; then
+            SHOULD_BUILD="false"
+            echo "::notice::All target packages are already up to date in GitHub Pages feed; skipping build and publish."
+          else
+            FINAL_PACKAGES="$(IFS=','; echo "${BUILD_PKGS[*]}")"
+            VER_PAIRS=()
+            for pkg in "${BUILD_PKGS[@]}"; do
+              VER_PAIRS+=("${pkg}=${RESOLVED_VER[$pkg]}")
+            done
+            FINAL_PKG_VERSIONS="$(IFS=','; echo "${VER_PAIRS[*]}")"
+            echo "Packages to build: ${FINAL_PACKAGES} (${FINAL_PKG_VERSIONS})"
+          fi
+
           echo "openwrt_versions=${VERSIONS_JSON}" >> "$GITHUB_OUTPUT"
-          echo "packages=${PACKAGES}" >> "$GITHUB_OUTPUT"
+          echo "packages=${FINAL_PACKAGES}" >> "$GITHUB_OUTPUT"
           echo "targets=${TARGETS}" >> "$GITHUB_OUTPUT"
           echo "deploy_pages=${DEPLOY}" >> "$GITHUB_OUTPUT"
           echo "keep_versions=${KEEP_VERSIONS}" >> "$GITHUB_OUTPUT"
-          echo "ctrld_version=${CTRLD_VER}" >> "$GITHUB_OUTPUT"
+          echo "version_mode=${VERSION_MODE}" >> "$GITHUB_OUTPUT"
+          echo "package_versions=${FINAL_PKG_VERSIONS}" >> "$GITHUB_OUTPUT"
           echo "should_build=${SHOULD_BUILD}" >> "$GITHUB_OUTPUT"
 
   build:
     needs: prepare-matrix
     if: needs.prepare-matrix.outputs.should_build == 'true'
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        openwrt_version: ${{ fromJson(needs.prepare-matrix.outputs.openwrt_versions) }}
-        target: ${{ fromJson(needs.prepare-matrix.outputs.targets) }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Install OpenWrt SDK host prerequisites
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gawk libncurses-dev zlib1g-dev zstd
-
-      - name: Build and sign OpenWrt ${{ matrix.openwrt_version }} APK v3 packages
-        env:
-          OPENWRT_VERSION: ${{ matrix.openwrt_version }}
-          PACKAGES: ${{ needs.prepare-matrix.outputs.packages }}
-          CTRLD_VERSION: ${{ needs.prepare-matrix.outputs.ctrld_version }}
-          APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
-        run: |
-          mkdir -p keys
-          (
-            umask 077
-            printf '%s\n' "$APK_SIGNING_PRIVATE_KEY" | tr -d '\r' > keys/private-key.pem
-          )
-          test -s keys/private-key.pem
-
-          chmod +x scripts/build-apk.sh
-          ./scripts/build-apk.sh \
-            --target "${{ matrix.target }}" \
-            --package "${PACKAGES}" \
-            --openwrt-version "${OPENWRT_VERSION}" \
-            --ctrld-version "${CTRLD_VERSION}" \
-            --export-apk-bin .build/apk-host \
-            --no-cache
-
-          SERIES="$(printf '%s\n' "${OPENWRT_VERSION}" | awk -F. '{print $1 "." $2}')"
-          test -n "$(find "dist/${SERIES}" -name 'public-key.pem' -print -quit)"
-          test -x .build/apk-host
-
-          TARGET_SLUG="$(printf '%s' "${{ matrix.target }}" | tr '/' '-')"
-          echo "SERIES=${SERIES}" >> "$GITHUB_ENV"
-          echo "ARTIFACT_TARGET=${TARGET_SLUG}" >> "$GITHUB_ENV"
-
-      - name: Upload target APK artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: apk-${{ env.SERIES }}-${{ env.ARTIFACT_TARGET }}
-          path: dist/${{ env.SERIES }}/**
-          if-no-files-found: error
-
-      - name: Upload static host apk v3 binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: apk-host-${{ env.SERIES }}-${{ env.ARTIFACT_TARGET }}
-          path: .build/apk-host
-          if-no-files-found: error
+    uses: ./.github/workflows/build-packages.yml
+    with:
+      openwrt_versions: ${{ needs.prepare-matrix.outputs.openwrt_versions }}
+      targets: ${{ needs.prepare-matrix.outputs.targets }}
+      packages: ${{ needs.prepare-matrix.outputs.packages }}
+      version_mode: ${{ needs.prepare-matrix.outputs.version_mode }}
+      package_versions: ${{ needs.prepare-matrix.outputs.package_versions }}
+      sign_and_upload: true
+    secrets:
+      APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
 
   publish:
     needs: [prepare-matrix, build]

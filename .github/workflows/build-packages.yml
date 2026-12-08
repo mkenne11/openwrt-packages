@@ -1,0 +1,127 @@
+name: Build OpenWrt APK v3 Packages
+
+on:
+  workflow_call:
+    inputs:
+      openwrt_versions:
+        description: "JSON array of OpenWrt release versions (e.g. [\"25.12.6\"])"
+        type: string
+        required: true
+      targets:
+        description: "JSON array of OpenWrt target/subtarget pairs"
+        type: string
+        required: false
+        default: '["mediatek/filogic","mediatek/mt7622"]'
+      packages:
+        description: "Comma-separated package names to build, or 'all'"
+        type: string
+        required: false
+        default: "all"
+      version_mode:
+        description: "Default version resolution mode ('latest' or 'pinned')"
+        type: string
+        required: false
+        default: "latest"
+      package_versions:
+        description: "Optional comma-separated pkg=ver overrides (e.g. ctrld=1.5.12,caddy=2.9.1)"
+        type: string
+        required: false
+        default: ""
+      sign_and_upload:
+        description: "Sign built packages with APK_SIGNING_PRIVATE_KEY and upload CI artifacts"
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      APK_SIGNING_PRIVATE_KEY:
+        required: false
+
+jobs:
+  build:
+    name: OpenWrt ${{ matrix.openwrt_version }} (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        openwrt_version: ${{ fromJson(inputs.openwrt_versions) }}
+        target: ${{ fromJson(inputs.targets) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install OpenWrt SDK host prerequisites
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gawk libncurses-dev zlib1g-dev zstd
+
+      - name: Build OpenWrt ${{ matrix.openwrt_version }} APK v3 packages
+        env:
+          OPENWRT_VERSION: ${{ matrix.openwrt_version }}
+          PACKAGES: ${{ inputs.packages }}
+          VERSION_MODE: ${{ inputs.version_mode }}
+          PACKAGE_VERSIONS: ${{ inputs.package_versions }}
+          SIGN_AND_UPLOAD: ${{ inputs.sign_and_upload }}
+          APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          build_args=(
+            --target "${{ matrix.target }}"
+            --package "${PACKAGES}"
+            --openwrt-version "${OPENWRT_VERSION}"
+            --version-mode "${VERSION_MODE}"
+            --no-cache
+          )
+          [ -n "$PACKAGE_VERSIONS" ] && build_args+=(--version "$PACKAGE_VERSIONS")
+
+          if [ "$SIGN_AND_UPLOAD" = "true" ]; then
+            mkdir -p keys
+            (
+              umask 077
+              printf '%s\n' "$APK_SIGNING_PRIVATE_KEY" | tr -d '\r' > keys/private-key.pem
+            )
+            test -s keys/private-key.pem
+            build_args+=(--export-apk-bin .build/apk-host)
+          fi
+
+          chmod +x scripts/build-apk.sh
+          ./scripts/build-apk.sh "${build_args[@]}"
+
+          SERIES="$(printf '%s\n' "${OPENWRT_VERSION}" | awk -F. '{print $1 "." $2}')"
+          ARCH_DIR="$(find "dist/${SERIES}" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          test -n "$ARCH_DIR"
+          ls -lh "$ARCH_DIR"
+          test -f "${ARCH_DIR}/packages.adb"
+          test -f "${ARCH_DIR}/SHA256SUMS"
+          (cd "$ARCH_DIR" && sha256sum -c SHA256SUMS)
+
+          if [ "$PACKAGES" != "all" ]; then
+            IFS=',' read -r -a REQ_PKGS <<< "$PACKAGES"
+            for pkg in "${REQ_PKGS[@]}"; do
+              [ -n "$pkg" ] || continue
+              test -n "$(find "$ARCH_DIR" -maxdepth 1 -type f -name "${pkg}-*.apk" -print -quit)" \
+                || { echo "::error::Expected ${pkg}-*.apk not found in ${ARCH_DIR}"; exit 1; }
+            done
+          fi
+
+          if [ "$SIGN_AND_UPLOAD" = "true" ]; then
+            test -f "${ARCH_DIR}/public-key.pem"
+            test -x .build/apk-host
+          fi
+
+          TARGET_SLUG="$(printf '%s' "${{ matrix.target }}" | tr '/' '-')"
+          echo "SERIES=${SERIES}" >> "$GITHUB_ENV"
+          echo "ARTIFACT_TARGET=${TARGET_SLUG}" >> "$GITHUB_ENV"
+
+      - name: Upload target APK artifact
+        if: inputs.sign_and_upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: apk-${{ env.SERIES }}-${{ env.ARTIFACT_TARGET }}
+          path: dist/${{ env.SERIES }}/**
+          if-no-files-found: error
+
+      - name: Upload static host apk v3 binary
+        if: inputs.sign_and_upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: apk-host-${{ env.SERIES }}-${{ env.ARTIFACT_TARGET }}
+          path: .build/apk-host
+          if-no-files-found: error

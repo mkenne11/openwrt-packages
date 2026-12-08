@@ -12,7 +12,10 @@ OPENWRT_VERSION="${OPENWRT_VERSION:-}"
 OPENWRT_SERIES=""
 FEED_NAME="custom"
 PACKAGES_SPEC="all"
-CTRLD_VERSION=""
+VERSION_MODE="latest"
+declare -A VERSION_OVERRIDES=()
+declare -A RESOLVED_VERSIONS=()
+declare -A PKG_PATH_BY_NAME=()
 SIGN_KEY=""
 PUB_KEY="${REPO_ROOT}/keys/public-key.pem"
 EXPORT_APK_BIN=""
@@ -35,7 +38,8 @@ Options:
   -t, --target <target/subtarget>  mediatek/filogic (default) or mediatek/mt7622
   -p, --package <name|all>         Comma-separated package(s) or 'all' (default: all)
   -o, --openwrt-version <ver>      OpenWrt release version (default: first OPENWRT_VERSIONS in ci.yml)
-  -v, --ctrld-version <ver>        ctrld PKG_VERSION: 'latest' (default), 'pinned', or explicit version
+      --version-mode <mode>        Default version mode: 'latest' (default) or 'pinned'
+  -v, --version <pkg=ver,...>      Per-package version override (repeatable; value may be 'latest', 'pinned', or explicit version)
       --export-apk-bin <path>      Export the SDK's static host `apk` v3 binary to <path>
       --no-cache                   Re-download and re-extract the native OpenWrt SDK
       --ipv4                       Force IPv4 for curl downloads
@@ -66,6 +70,21 @@ default_openwrt_version() {
 	printf '%s\n' "$ver"
 }
 
+# Parse comma-separated pkg=ver overrides into VERSION_OVERRIDES.
+parse_version_overrides() {
+	local spec="$1" entry pkg ver
+	local -a entries=()
+	IFS=',' read -r -a entries <<< "$spec"
+	for entry in "${entries[@]}"; do
+		[ -n "$entry" ] || continue
+		[[ "$entry" == *=* ]] || die "Invalid --version entry '${entry}' (expected pkg=version)"
+		pkg="${entry%%=*}"
+		ver="${entry#*=}"
+		[ -n "$pkg" ] && [ -n "$ver" ] || die "Invalid --version entry '${entry}' (expected pkg=version)"
+		VERSION_OVERRIDES["$pkg"]="${ver#v}"
+	done
+}
+
 # Parse and validate CLI flags, target/subtarget, OpenWrt version/series, and export paths.
 parse_args() {
 	while [ $# -gt 0 ]; do
@@ -73,7 +92,8 @@ parse_args() {
 			-t|--target)          TARGET_SPEC="${2:?missing value for $1}"; shift 2 ;;
 			-p|--package)         PACKAGES_SPEC="${2:?missing value for $1}"; shift 2 ;;
 			-o|--openwrt-version) OPENWRT_VERSION="${2:?missing value for $1}"; shift 2 ;;
-			-v|--ctrld-version)   CTRLD_VERSION="${2:?missing value for $1}"; CTRLD_VERSION="${CTRLD_VERSION#v}"; shift 2 ;;
+			--version-mode)       VERSION_MODE="${2:?missing value for $1}"; shift 2 ;;
+			-v|--version)         parse_version_overrides "${2:?missing value for $1}"; shift 2 ;;
 			--export-apk-bin)     EXPORT_APK_BIN="${2:?missing value for $1}"; shift 2 ;;
 			--no-cache)           USE_CACHE=0; shift ;;
 			--ipv4)               FORCE_IPV4=1; shift ;;
@@ -91,6 +111,12 @@ parse_args() {
 		*) die "Unsupported --target '${TARGET_SPEC}': only 'mediatek/filogic' and 'mediatek/mt7622' are supported" ;;
 	esac
 
+	# Validate version mode
+	case "$VERSION_MODE" in
+		latest|pinned) ;;
+		*) die "Unsupported --version-mode '${VERSION_MODE}': expected 'latest' or 'pinned'" ;;
+	esac
+
 	# Resolve default OpenWrt version, derive major.minor series, and normalize export path
 	[ -n "$OPENWRT_VERSION" ] || OPENWRT_VERSION="$(default_openwrt_version)"
 	[[ "$OPENWRT_VERSION" =~ ^([0-9]+\.[0-9]+)(\.[0-9]+)?$ ]] \
@@ -102,21 +128,33 @@ parse_args() {
 	fi
 }
 
-# Query the GitHub API for the latest Control-D-Inc/ctrld release version tag.
-resolve_latest_ctrld_version() {
+# Extract GitHub owner/repo from a package Makefile's PKG_SOURCE_URL or URL (empty if non-GitHub).
+github_repo_from_makefile() {
+	local mk="$1" repo=""
+	repo="$(sed -nE \
+		-e 's|^[[:space:]]*PKG_SOURCE_URL:=.*(codeload\.)?github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+).*|\2|p' \
+		-e 's|^[[:space:]]*URL:=.*github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+).*|\1|p' \
+		"$mk" | head -n 1 || true)"
+	repo="${repo%.git}"
+	printf '%s\n' "$repo"
+}
+
+# Query the GitHub API for the latest release version tag of an owner/repo.
+resolve_latest_github_version() {
+	local repo="$1"
 	local -a curl_args=(-fsSL --retry 3 --retry-delay 5 -H "Accept: application/vnd.github+json")
 	[ "$FORCE_IPV4" -eq 1 ] && curl_args+=(-4)
 	local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 	[ -n "$token" ] && curl_args+=(-H "Authorization: Bearer ${token}")
 
 	local tag
-	tag="$(curl "${curl_args[@]}" "https://api.github.com/repos/Control-D-Inc/ctrld/releases/latest" \
+	tag="$(curl "${curl_args[@]}" "https://api.github.com/repos/${repo}/releases/latest" \
 		| sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
-	[ -n "$tag" ] || die "Failed to determine latest release tag from github.com/Control-D-Inc/ctrld"
+	[ -n "$tag" ] || die "Failed to determine latest release tag from github.com/${repo}"
 	printf '%s\n' "${tag#v}"
 }
 
-# Discover feed packages, validate requested names, and resolve the ctrld version if selected.
+# Discover feed packages, validate requested names, and resolve target version per selected package.
 resolve_packages() {
 	mapfile -t ALL_PKG_PATHS < <(
 		find "$REPO_ROOT" -mindepth 3 -maxdepth 3 -name Makefile \
@@ -128,11 +166,10 @@ resolve_packages() {
 	)
 	[ "${#ALL_PKG_PATHS[@]}" -gt 0 ] || die "No OpenWrt packages found under ${REPO_ROOT}/<category>/<package>/Makefile"
 
-	# Index discovered package basenames for lookup validation
-	local -A avail=()
-	local p req pkg
+	# Index discovered package basenames to their relative feed paths
+	local p req pkg mk override repo resolved
 	for p in "${ALL_PKG_PATHS[@]}"; do
-		avail["$(basename "$p")"]=1
+		PKG_PATH_BY_NAME["$(basename "$p")"]="$p"
 	done
 
 	# Expand 'all' or validate comma-separated requested package names
@@ -145,55 +182,65 @@ resolve_packages() {
 		local -a requested=()
 		IFS=',' read -r -a requested <<< "$PACKAGES_SPEC"
 		for req in "${requested[@]}"; do
-			[ -n "${avail[$req]:-}" ] || die "Package '${req}' not found in feed (available: ${ALL_PKG_PATHS[*]})"
+			[ -n "$req" ] || continue
+			[ -n "${PKG_PATH_BY_NAME[$req]:-}" ] || die "Package '${req}' not found in feed (available: ${ALL_PKG_PATHS[*]})"
 			SELECTED_PKGS+=("$req")
 		done
 	fi
+	[ "${#SELECTED_PKGS[@]}" -gt 0 ] || die "No packages selected to build"
 
 	log "Feed '${FEED_NAME}' packages to build: ${SELECTED_PKGS[*]}"
 
-	# Resolve ctrld version ('pinned', explicit, or latest GitHub release) when ctrld is selected
+	# Resolve target version for each selected package (override -> version-mode -> pinned Makefile)
 	for pkg in "${SELECTED_PKGS[@]}"; do
-		if [ "$pkg" = "ctrld" ]; then
-			if [ "$CTRLD_VERSION" = "pinned" ]; then
-				CTRLD_VERSION=""
-				log "Using pinned ctrld PKG_VERSION from net/ctrld/Makefile"
-			elif [ -z "$CTRLD_VERSION" ] || [ "$CTRLD_VERSION" = "latest" ]; then
-				log "Resolving latest Control-D-Inc/ctrld release tag..."
-				CTRLD_VERSION="$(resolve_latest_ctrld_version)"
-				log "Resolved latest ctrld release version: ${CTRLD_VERSION}"
+		mk="${REPO_ROOT}/${PKG_PATH_BY_NAME[$pkg]}/Makefile"
+		override="${VERSION_OVERRIDES[$pkg]:-}"
+		if [ "$override" = "pinned" ] || { [ -z "$override" ] && [ "$VERSION_MODE" = "pinned" ]; }; then
+			log "Package '${pkg}': using pinned PKG_VERSION from ${PKG_PATH_BY_NAME[$pkg]}/Makefile"
+		elif [ "$override" = "latest" ] || { [ -z "$override" ] && [ "$VERSION_MODE" = "latest" ]; }; then
+			repo="$(github_repo_from_makefile "$mk")"
+			if [ -n "$repo" ]; then
+				log "Package '${pkg}': resolving latest release tag from github.com/${repo}..."
+				resolved="$(resolve_latest_github_version "$repo")"
+				RESOLVED_VERSIONS["$pkg"]="$resolved"
+				log "Package '${pkg}': resolved latest version ${resolved}"
+			else
+				log "Package '${pkg}': no GitHub release URL found; using pinned PKG_VERSION"
 			fi
-			break
+		else
+			RESOLVED_VERSIONS["$pkg"]="$override"
+			log "Package '${pkg}': using explicit version override ${override}"
 		fi
 	done
 }
 
-# Stage a clean copy of feed packages in a temp dir, applying ctrld overrides and PKG_RELEASE:=1.
+# Stage a clean copy of feed packages in a temp dir, applying version overrides and PKG_RELEASE:=1.
 stage_feed() {
-	local dest="$1" rel_path pkg pkg_mk current_ver ctrld_mk
+	local dest="$1" rel_path pkg pkg_mk current_ver target_ver
 	mkdir -p "$dest"
 	for rel_path in "${ALL_PKG_PATHS[@]}"; do
 		mkdir -p "${dest}/$(dirname "$rel_path")"
 		cp -a "${REPO_ROOT}/${rel_path}" "${dest}/${rel_path}"
 	done
 
-	# Apply ctrld version override (and set PKG_HASH:=skip if version differs from pinned Makefile)
-	ctrld_mk="${dest}/net/ctrld/Makefile"
-	if [ -n "$CTRLD_VERSION" ] && [ -f "$ctrld_mk" ]; then
-		current_ver="$(sed -nE 's|^PKG_VERSION:=(.*)$|\1|p' "$ctrld_mk" | head -n 1)"
-		log "Overriding staged ctrld PKG_VERSION=${CTRLD_VERSION}"
-		sed -i -E "s|^PKG_VERSION:=.*|PKG_VERSION:=${CTRLD_VERSION}|" "$ctrld_mk"
-		if [ "$CTRLD_VERSION" != "$current_ver" ]; then
-			log "Setting staged ctrld PKG_HASH:=skip for unpinned version override"
-			sed -i -E "s|^PKG_HASH:=.*|PKG_HASH:=skip|" "$ctrld_mk"
-		fi
-	fi
-
-	# Enforce PKG_RELEASE:=1 on all selected packages so builds publish as <version>-r1
+	# Enforce PKG_RELEASE:=1 and apply any version overrides for selected packages
 	for pkg in "${SELECTED_PKGS[@]}"; do
-		pkg_mk="$(find "$dest" -mindepth 3 -maxdepth 3 -path "*/${pkg}/Makefile" | head -n 1 || true)"
-		if [ -n "$pkg_mk" ]; then
-			sed -i -E 's|^PKG_RELEASE:=.*|PKG_RELEASE:=1|' "$pkg_mk"
+		pkg_mk="${dest}/${PKG_PATH_BY_NAME[$pkg]}/Makefile"
+		[ -f "$pkg_mk" ] || continue
+		sed -i -E 's|^PKG_RELEASE:=.*|PKG_RELEASE:=1|' "$pkg_mk"
+
+		target_ver="${RESOLVED_VERSIONS[$pkg]:-}"
+		if [ -n "$target_ver" ]; then
+			current_ver="$(sed -nE 's|^PKG_VERSION:=(.*)$|\1|p' "$pkg_mk" | head -n 1)"
+			log "Overriding staged ${pkg} PKG_VERSION=${target_ver}"
+			sed -i -E "s|^PKG_VERSION:=.*|PKG_VERSION:=${target_ver}|" "$pkg_mk"
+			if [ "$target_ver" != "$current_ver" ]; then
+				log "Setting staged ${pkg} PKG_HASH:=skip for unpinned version override"
+				sed -i -E \
+					-e 's|^PKG_HASH:=.*|PKG_HASH:=skip|' \
+					-e 's|^PKG_MIRROR_HASH:=.*|PKG_MIRROR_HASH:=skip|' \
+					"$pkg_mk"
+			fi
 		fi
 	done
 }
@@ -204,6 +251,7 @@ prepare_sdk() {
 	for cmd in curl tar sha256sum make zstd; do
 		require_cmd "$cmd"
 	done
+
 	# Fetch target sha256sums metadata from downloads.openwrt.org
 	local base_url="https://downloads.openwrt.org/releases/${OPENWRT_VERSION}/targets/${TARGET}/${SUBTARGET}"
 	local cache_root="${REPO_ROOT}/.build/sdk/${OPENWRT_VERSION}/${TARGET}-${SUBTARGET}"
@@ -222,6 +270,7 @@ prepare_sdk() {
 		' "$sums_file"
 	) || true
 	[ -n "$sdk_archive" ] || die "Could not locate openwrt-sdk-${OPENWRT_VERSION} tarball in sha256sums"
+
 	# Download (or reuse cached) SDK tarball, verify SHA-256, and extract into SDK_DIR
 	local archive_path="${cache_root}/${sdk_archive}"
 	if [ "$USE_CACHE" -eq 0 ] || [ ! -f "$archive_path" ]; then
@@ -233,6 +282,7 @@ prepare_sdk() {
 
 	log "Verifying SHA-256 checksum for ${sdk_archive}..."
 	printf '%s  %s\n' "$sdk_sha" "$archive_path" | sha256sum -c -
+
 	# Extract SDK tarball into SDK_DIR when uncached or missing
 	SDK_DIR="${cache_root}/sdk"
 	if [ "$USE_CACHE" -eq 0 ] || [ ! -d "${SDK_DIR}/scripts" ]; then
@@ -273,9 +323,12 @@ compile_and_export() {
 	else
 		./scripts/feeds update packages "$FEED_NAME"
 	fi
+
 	# Install required Go toolchain version(s) from packages feed and selected custom packages
 	mapfile -t go_pkgs < <(sed -nE 's/^PKG_BUILD_DEPENDS:=//p' "${feed_src}"/*/*/Makefile 2>/dev/null | grep -oE 'golang[0-9.]*' | sort -u)
-	./scripts/feeds install -p packages "${go_pkgs[@]:-golang}"
+	if [ "${#go_pkgs[@]}" -gt 0 ]; then
+		./scripts/feeds install -p packages "${go_pkgs[@]}"
+	fi
 	for pkg in "${SELECTED_PKGS[@]}"; do
 		./scripts/feeds install -f -p "$FEED_NAME" "$pkg"
 	done
@@ -294,8 +347,8 @@ compile_and_export() {
 	# Download sources and compile each selected package (re-running with -j1 V=s on failure)
 	rm -rf "${SDK_DIR}"/bin/packages/*/"${FEED_NAME}"
 	for pkg in "${SELECTED_PKGS[@]}"; do
-		pkg_mk="$(find "$feed_src" -mindepth 3 -maxdepth 3 -path "*/${pkg}/Makefile" | head -n 1 || true)"
-		if [ -n "$pkg_mk" ] && grep -qE '^PKG_(MIRROR_)?HASH:=skip$' "$pkg_mk"; then
+		pkg_mk="${feed_src}/${PKG_PATH_BY_NAME[$pkg]}/Makefile"
+		if [ -f "$pkg_mk" ] && grep -qE '^PKG_(MIRROR_)?HASH:=skip$' "$pkg_mk"; then
 			rm -f "${SDK_DIR}/dl/${pkg}"-*.tar.*
 		fi
 		log "Downloading ${pkg} sources..."
