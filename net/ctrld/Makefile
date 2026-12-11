@@ -2,29 +2,36 @@
 #
 # Copyright (C) 2026 MJ
 
+# Include OpenWrt buildroot base rules
 include $(TOPDIR)/rules.mk
 
+# Package identity and version
 PKG_NAME:=ctrld
 PKG_VERSION:=1.5.11
 PKG_RELEASE:=1
 
+# Upstream source tarball and pinned SHA-256 checksum
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/Control-D-Inc/ctrld/tar.gz/v$(PKG_VERSION)?
 PKG_HASH:=2160a086b9113c5edb1df577390d7d4bc0a73b1ad856cc37483cef65889b63ba
 
+# Maintainer and upstream license metadata
 PKG_MAINTAINER:=MJ <12181805+mkenne11@users.noreply.github.com>
 PKG_LICENSE:=MIT
 PKG_LICENSE_FILES:=LICENSE
 
+# Host build dependencies and compilation flags
 PKG_BUILD_DEPENDS:=golang1.27/host
 PKG_BUILD_PARALLEL:=1
 PKG_BUILD_FLAGS:=no-mips16
 
+# Go module import path, build target, install path, and version ldflags
 GO_PKG:=github.com/Control-D-Inc/ctrld
 GO_PKG_BUILD_PKG:=github.com/Control-D-Inc/ctrld/cmd/ctrld
 GO_PKG_INSTALL_BIN_PATH:=/usr/sbin
 GO_PKG_LDFLAGS_X:=$(GO_PKG)/cmd/cli.version=$(PKG_VERSION)
 
+# Include OpenWrt package and Go build macros
 include $(INCLUDE_DIR)/package.mk
 include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
 
@@ -32,6 +39,7 @@ include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
 # newer version than OpenWrt's packaged golang1.27/host provides.
 GO_PKG_BUILD_VARS += GOTOOLCHAIN=auto
 
+# Package menu classification and runtime dependencies
 define Package/ctrld
   SECTION:=net
   CATEGORY:=Network
@@ -41,6 +49,7 @@ define Package/ctrld
   DEPENDS:=$(GO_ARCH_DEPENDS) +ca-bundle
 endef
 
+# Human-readable package description
 define Package/ctrld/description
   ctrld is a highly configurable, multi-protocol DNS forwarding proxy
   developed by Control D. It supports DNS-over-HTTPS (DoH), DNS-over-TLS
@@ -48,11 +57,13 @@ define Package/ctrld/description
   dnsmasq integration.
 endef
 
+# Configuration files and directories preserved across upgrades
 define Package/ctrld/conffiles
 /etc/config/ctrld
 /etc/controld/
 endef
 
+# Install binary, default templates, uci-defaults script, and procd init script
 define Package/ctrld/install
 	$(call GoPackage/Package/Install/Bin,$(1))
 
@@ -66,5 +77,6 @@ define Package/ctrld/install
 	$(INSTALL_BIN) $(CURDIR)/files/ctrld.init $(1)/etc/init.d/ctrld
 endef
 
+# Register Go binary and OpenWrt package build targets
 $(eval $(call GoBinPackage,ctrld))
 $(eval $(call BuildPackage,ctrld))
