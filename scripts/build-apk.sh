@@ -139,17 +139,28 @@ github_repo_from_makefile() {
 	printf '%s\n' "$repo"
 }
 
-# Query the GitHub API for the latest release version tag of an owner/repo.
+# Query the GitHub API for the latest release version tag of an owner/repo,
+# falling back to the public /releases/latest redirect when unauthenticated API rate limits apply.
 resolve_latest_github_version() {
 	local repo="$1"
-	local -a curl_args=(-fsSL --retry 3 --retry-delay 5 -H "Accept: application/vnd.github+json")
+	local -a curl_args=(-fsSL --retry 3 --retry-delay 5)
 	[ "$FORCE_IPV4" -eq 1 ] && curl_args+=(-4)
+	local -a api_args=("${curl_args[@]}" -H "Accept: application/vnd.github+json")
 	local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
-	[ -n "$token" ] && curl_args+=(-H "Authorization: Bearer ${token}")
+	[ -n "$token" ] && api_args+=(-H "Authorization: Bearer ${token}")
 
-	local tag
-	tag="$(curl "${curl_args[@]}" "https://api.github.com/repos/${repo}/releases/latest" \
-		| sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
+	local tag="" effective_url=""
+	tag="$(curl "${api_args[@]}" "https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null \
+		| sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1 || true)"
+
+	if [ -z "$tag" ]; then
+		effective_url="$(curl "${curl_args[@]}" -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest" || true)"
+		if [[ "$effective_url" == *"/releases/tag/"* ]]; then
+			tag="${effective_url##*/releases/tag/}"
+			tag="${tag%%[?#]*}"
+		fi
+	fi
+
 	[ -n "$tag" ] || die "Failed to determine latest release tag from github.com/${repo}"
 	printf '%s\n' "${tag#v}"
 }
@@ -167,7 +178,7 @@ resolve_packages() {
 	[ "${#ALL_PKG_PATHS[@]}" -gt 0 ] || die "No OpenWrt packages found under ${REPO_ROOT}/<category>/<package>/Makefile"
 
 	# Index discovered package basenames to their relative feed paths
-	local p req pkg mk override repo resolved
+	local p req pkg mk pinned_ver override repo resolved
 	for p in "${ALL_PKG_PATHS[@]}"; do
 		PKG_PATH_BY_NAME["$(basename "$p")"]="$p"
 	done
@@ -191,25 +202,28 @@ resolve_packages() {
 
 	log "Feed '${FEED_NAME}' packages to build: ${SELECTED_PKGS[*]}"
 
-	# Resolve target version for each selected package (override -> version-mode -> pinned Makefile)
+	# Resolve target version for each selected package (override -> latest/unpinned -> pinned Makefile)
 	for pkg in "${SELECTED_PKGS[@]}"; do
 		mk="${REPO_ROOT}/${PKG_PATH_BY_NAME[$pkg]}/Makefile"
+		pinned_ver="$(sed -nE 's|^PKG_VERSION:=(.*)$|\1|p' "$mk" | head -n 1)"
 		override="${VERSION_OVERRIDES[$pkg]:-}"
-		if [ "$override" = "pinned" ] || { [ -z "$override" ] && [ "$VERSION_MODE" = "pinned" ]; }; then
-			log "Package '${pkg}': using pinned PKG_VERSION from ${PKG_PATH_BY_NAME[$pkg]}/Makefile"
-		elif [ "$override" = "latest" ] || { [ -z "$override" ] && [ "$VERSION_MODE" = "latest" ]; }; then
+		if [ -n "$override" ] && [ "$override" != "latest" ] && [ "$override" != "pinned" ]; then
+			RESOLVED_VERSIONS["$pkg"]="$override"
+			log "Package '${pkg}': using explicit version override ${override}"
+		elif [ "$override" = "latest" ] || [ "$pinned_ver" = "latest" ] || { [ -z "$override" ] && [ "$VERSION_MODE" = "latest" ]; }; then
 			repo="$(github_repo_from_makefile "$mk")"
 			if [ -n "$repo" ]; then
 				log "Package '${pkg}': resolving latest release tag from github.com/${repo}..."
 				resolved="$(resolve_latest_github_version "$repo")"
 				RESOLVED_VERSIONS["$pkg"]="$resolved"
 				log "Package '${pkg}': resolved latest version ${resolved}"
+			elif [ "$pinned_ver" = "latest" ]; then
+				die "Package '${pkg}' uses PKG_VERSION:=latest but has no GitHub release URL in ${PKG_PATH_BY_NAME[$pkg]}/Makefile"
 			else
 				log "Package '${pkg}': no GitHub release URL found; using pinned PKG_VERSION"
 			fi
 		else
-			RESOLVED_VERSIONS["$pkg"]="$override"
-			log "Package '${pkg}': using explicit version override ${override}"
+			log "Package '${pkg}': using pinned PKG_VERSION from ${PKG_PATH_BY_NAME[$pkg]}/Makefile"
 		fi
 	done
 }

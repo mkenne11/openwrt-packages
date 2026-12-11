@@ -5,7 +5,7 @@
 
 ## Packaging Constraints
 - All network services must ship **disabled by default** (`option enabled '0'`).
-- Every package `Makefile` must include an `SPDX-License-Identifier` header and a pinned `PKG_HASH` / `PKG_MIRROR_HASH`.
+- Every package `Makefile` must include an `SPDX-License-Identifier` header and either a pinned `PKG_HASH` / `PKG_MIRROR_HASH` or dynamic latest-release resolution (`PKG_VERSION:=latest`, `PKG_HASH:=skip`, resolved before build by `scripts/build-apk.sh`).
 - Always publish packages as `<version>-r1` (`PKG_RELEASE:=1`), overwriting any existing `<version>-r1` package on rebuild.
 
 ## Security & Hygiene

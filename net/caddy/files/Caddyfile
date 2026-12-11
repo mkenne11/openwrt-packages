@@ -1,0 +1,31 @@
+# Default Caddyfile for OpenWrt (/etc/caddy/Caddyfile)
+#
+# Note: OpenWrt's default LuCI web server (uhttpd) listens on ports 80 and 443.
+# This default configuration listens on HTTP port 8080 to avoid port conflicts.
+# Move uhttpd to another port (or disable it) before binding Caddy to ports 80/443.
+
+{
+	admin localhost:2019
+	auto_https off
+}
+
+http://:8080 {
+	respond "Caddy is running on OpenWrt" 200
+}
+
+# Example: Reverse proxy with automatic HTTPS (requires ports 80/443 free on WAN)
+# Remove `auto_https off` above before enabling HTTPS site blocks.
+#
+# example.com {
+# 	reverse_proxy 127.0.0.1:8080
+# }
+
+# Example: Internal TLS reverse proxy
+#
+# app.example.com {
+# 	tls internal
+# 	reverse_proxy 192.168.1.1:8080
+# }
+
+# Optional: Import modular site configurations
+# import /etc/caddy/conf.d/*.caddy

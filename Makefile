@@ -21,7 +21,7 @@ help:
 	@echo "Targets:"
 	@echo "  make list-packages                                      List packages in this OpenWrt feed"
 	@echo "  make build [TARGET=mediatek/filogic] [PACKAGE=all]      Build .apk packages via native OpenWrt $(OPENWRT_VERSION) SDK"
-	@echo "  make update-version [CTRLD_VERSION=1.5.11]              Pin latest/given ctrld release & SHA-256 in net/ctrld/Makefile"
+	@echo "  make update-version [PACKAGE=all] [VERSION=x.y.z]       Pin latest/given release & SHA-256 for packages with update-version.sh"
 	@echo "  make check                                              Validate shell syntax, formatting & feed structure"
 	@echo "  make clean                                              Remove dist/, public/, and .build/ directories"
 
@@ -42,9 +42,30 @@ build:
 		$(if $(PACKAGE_VERSIONS),--version "$(PACKAGE_VERSIONS)") \
 		$(if $(IPV4),--ipv4)
 
-# Update pinned ctrld version and SHA-256 hash in net/ctrld/Makefile
+# Update pinned package version(s) and SHA-256 hash(es) for packages providing scripts/update-version.sh
 update-version:
-	./net/ctrld/scripts/update-version.sh $(CTRLD_VERSION)
+	@set -e; \
+	ver="$(or $(VERSION),$(CTRLD_VERSION))"; \
+	if [ "$(PACKAGE)" = "all" ]; then \
+		for s in */*/scripts/update-version.sh; do \
+			[ -f "$$s" ] || continue; \
+			if [ -n "$$ver" ]; then "$$s" "$$ver"; else "$$s"; fi; \
+		done; \
+	else \
+		old_ifs="$$IFS"; IFS=','; \
+		for pkg in $(PACKAGE); do \
+			IFS="$$old_ifs"; \
+			matched=0; \
+			for s in */$$pkg/scripts/update-version.sh; do \
+				[ -f "$$s" ] || continue; \
+				if [ -n "$$ver" ]; then "$$s" "$$ver"; else "$$s"; fi; \
+				matched=1; \
+			done; \
+			if [ "$$matched" -eq 0 ]; then \
+				echo "Skipping '$$pkg': no scripts/update-version.sh (resolves latest version dynamically)."; \
+			fi; \
+		done; \
+	fi
 
 # Validate shell script syntax and run shellcheck when available
 check:

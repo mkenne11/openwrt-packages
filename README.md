@@ -15,6 +15,7 @@ This repository works both as:
 
 | Package | Category | Description | Documentation |
 | :--- | :--- | :--- | :--- |
+| `caddy` | `net` | Fast, extensible HTTP/1.1, HTTP/2 & HTTP/3 web server and reverse proxy with automatic HTTPS, UCI & `procd` integration | [net/caddy/README.md](net/caddy/README.md) |
 | `ctrld` | `net` | Control D multi-protocol DNS forwarding proxy (DoH/DoT/DoQ/DoH3) with UCI & `procd` integration | [net/ctrld/README.md](net/ctrld/README.md) |
 
 ---
@@ -39,12 +40,14 @@ mkdir -p /etc/apk/repositories.d
 echo "https://mkenne11.github.io/openwrt-packages/25.12/${ARCH}/packages.adb" \
   > /etc/apk/repositories.d/custom-feed.list
 
-# 4. Update package indexes and install
+# 4. Update package indexes and install desired package(s)
 apk update
 apk add ctrld
+# or:
+apk add caddy
 ```
 
-`ctrld` installs **disabled by default** (`option enabled '0'` in `/etc/config/ctrld`). See [net/ctrld/README.md](net/ctrld/README.md) to configure and enable the service.
+All network services in this feed install **disabled by default** (`option enabled '0'` in `/etc/config/<package>`). See [net/caddy/README.md](net/caddy/README.md) or [net/ctrld/README.md](net/ctrld/README.md) to configure and enable each service.
 
 ### Supported Targets & Architecture (CI Matrix)
 
@@ -109,7 +112,7 @@ Artifacts are written to `dist/<openwrt-series>/<arch>/` (for example, `dist/25.
 2. **Enable GitHub Pages**: In repository **Settings -> Pages**, set **Source** to **GitHub Actions**.
 3. **Branching**: Maintain a release branch per OpenWrt series (e.g. `openwrt-25.12`) alongside `main`.
 4. **Publish**: Pushing package changes to `main` / `openwrt-*` or triggering **Publish OpenWrt APK v3 Feed** manually automatically resolves the latest GitHub release tag per package (from each package's `PKG_SOURCE_URL`/`URL`, or falls back to pinned `PKG_VERSION`), builds only changed or newly released packages as `<version>-r1`, signs and indexes them, and deploys to GitHub Pages. The daily scheduled run checks each package against the live GitHub Pages feed and skips any package whose `<version>-r1.apk` is already published.
-5. **Multi-version retention & overwrite**: Each publish run merges newly built `.apk` files with previously published versions from GitHub Pages, overwriting any existing `<version>-r1.apk` (and superseding any older `-rN` of the same version), keeps the newest **5** versions per package by default (configurable via the `keep_versions` workflow input; `0` = keep all), and re-signs `packages.adb`. On a router, run `apk policy ctrld` to list all retained versions, `apk add ctrld=<version>-r1` to pin a specific one, or `apk fix --reinstall ctrld` to refresh an overwritten `<version>-r1` package.
+5. **Multi-version retention & overwrite**: Each publish run merges newly built `.apk` files with previously published versions from GitHub Pages, overwriting any existing `<version>-r1.apk` (and superseding any older `-rN` of the same version), keeps the newest **5** versions per package by default (configurable via the `keep_versions` workflow input; `0` = keep all), and re-signs `packages.adb`. On a router, run `apk policy <pkg>` (e.g. `apk policy caddy` or `apk policy ctrld`) to list all retained versions, `apk add <pkg>=<version>-r1` to pin a specific one, or `apk fix --reinstall <pkg>` to refresh an overwritten `<version>-r1` package.
 
 ---
 

@@ -223,9 +223,9 @@ jobs:
             ovr="${OVERRIDES[$pkg]:-}"
             ovr="${ovr#v}"
 
-            if [ "$ovr" = "pinned" ] || { [ -z "$ovr" ] && [ "$VERSION_MODE" = "pinned" ]; }; then
-              ver="$pinned_ver"
-            elif [ "$ovr" = "latest" ] || { [ -z "$ovr" ] && [ "$VERSION_MODE" = "latest" ]; }; then
+            if [ -n "$ovr" ] && [ "$ovr" != "latest" ] && [ "$ovr" != "pinned" ]; then
+              ver="$ovr"
+            elif [ "$ovr" = "latest" ] || [ "$pinned_ver" = "latest" ] || { [ -z "$ovr" ] && [ "$VERSION_MODE" = "latest" ]; }; then
               repo="$(sed -nE \
                 -e 's|^[[:space:]]*PKG_SOURCE_URL:=.*(codeload\.)?github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+).*|\2|p' \
                 -e 's|^[[:space:]]*URL:=.*github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+).*|\1|p' \
@@ -239,11 +239,14 @@ jobs:
                   | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
                 [ -n "$tag" ] || { echo "::error::Failed to resolve latest release tag for ${pkg} (github.com/${repo})"; exit 1; }
                 ver="${tag#v}"
+              elif [ "$pinned_ver" = "latest" ]; then
+                echo "::error::Package '${pkg}' uses PKG_VERSION:=latest but has no GitHub release URL in ${mk}"
+                exit 1
               else
                 ver="$pinned_ver"
               fi
             else
-              ver="$ovr"
+              ver="$pinned_ver"
             fi
             RESOLVED_VER["$pkg"]="$ver"
             echo "Resolved ${pkg} version: ${ver}"

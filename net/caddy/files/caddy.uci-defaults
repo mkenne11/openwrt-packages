@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+if [ ! -f /etc/config/caddy ] && [ -f /usr/share/caddy/caddy.config.default ]; then
+	mkdir -p /etc/config
+	cp /usr/share/caddy/caddy.config.default /etc/config/caddy
+	chmod 0600 /etc/config/caddy
+fi
+
+if [ ! -f /etc/caddy/Caddyfile ] && [ -f /usr/share/caddy/Caddyfile.default ]; then
+	mkdir -p /etc/caddy
+	cp /usr/share/caddy/Caddyfile.default /etc/caddy/Caddyfile
+	chmod 0600 /etc/caddy/Caddyfile
+fi
+
+mkdir -p /etc/caddy/data /etc/caddy/config
+chmod 0700 /etc/caddy/data /etc/caddy/config
+
+exit 0
