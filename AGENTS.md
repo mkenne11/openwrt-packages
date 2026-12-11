@@ -1,7 +1,7 @@
 # Project Assumptions & Constraints
 
 ## Target Environment
-- Targets **OpenWrt 25.12+** using **`apk` v3** (`.apk` packages, `packages.adb`, ECDSA P-256 signing)—do not use `opkg` conventions.
+- Targets **OpenWrt 25.12+** using **`apk` v3** (`.apk` packages, `packages.adb`, ECDSA P-384 signing)—do not use `opkg` conventions.
 
 ## Packaging Constraints
 - All network services must ship **disabled by default** (`option enabled '0'`).

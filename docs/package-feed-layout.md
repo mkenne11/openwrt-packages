@@ -16,7 +16,7 @@ Detailed description of the repository layout and the purpose of each file and d
 │       └── scripts/
 │           └── update-version.sh  # Pin latest/specific Control-D-Inc/ctrld release + SHA-256
 ├── keys/
-│   └── public-key.pem             # ECDSA P-256 public key for verifying signed APK v3 packages
+│   └── public-key.pem             # ECDSA P-384 public key for verifying signed APK v3 packages
 ├── scripts/
 │   ├── build-apk.sh               # Build .apk + packages.adb via native OpenWrt SDK
 │   └── publish-feed.sh            # Stage APKs, merge/prune prior versions, sign packages.adb & render HTML indexes

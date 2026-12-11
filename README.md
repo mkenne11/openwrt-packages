@@ -5,7 +5,7 @@
 > Use at your own risk.
 > 
 
-Custom OpenWrt package feed targeting **OpenWrt 25.12 and newer** (using Alpine's **`apk` v3** package manager, `.apk` packages, `packages.adb` repository indexes, and ECDSA NIST P-256 PEM signing keys).
+Custom OpenWrt package feed targeting **OpenWrt 25.12 and newer** (using Alpine's **`apk` v3** package manager, `.apk` packages, `packages.adb` repository indexes, and ECDSA NIST P-384 PEM signing keys).
 
 This repository works both as:
 1. A **hosted APK v3 binary repository** (published via GitHub Pages) that OpenWrt 25.12+ routers can add directly to `/etc/apk/repositories.d/`.
@@ -29,7 +29,7 @@ The package feed layout is documented [here](docs/package-feed-layout.md).
 ARCH="$DISTRIB_ARCH"
 echo "Detected architecture: $ARCH"
 
-# 2. Install the feed's ECDSA P-256 public signing key
+# 2. Install the feed's ECDSA P-384 public signing key
 mkdir -p /etc/apk/keys
 uclient-fetch -qO /etc/apk/keys/custom-feed.pem \
   "https://mkenne11.github.io/openwrt-packages/public-key.pem"
@@ -105,7 +105,7 @@ Artifacts are written to `dist/<openwrt-series>/<arch>/` (for example, `dist/25.
 
 ## 4. Publishing the Feed on GitHub
 
-1. **Configure signing secret**: Generate an ECDSA NIST P-256 private key (`openssl ecparam -name prime256v1 -genkey -noout -out keys/private-key.pem`), store its contents in GitHub repository secret **`APK_SIGNING_PRIVATE_KEY`**, and commit only the matching public key at `keys/public-key.pem`. Never commit `keys/private-key.pem`.
+1. **Configure signing secret**: Generate an ECDSA NIST P-384 private key (`openssl ecparam -name secp384r1 -genkey -noout -out keys/private-key.pem`), store its contents in GitHub repository secret **`APK_SIGNING_PRIVATE_KEY`**, and commit only the matching public key at `keys/public-key.pem`. Never commit `keys/private-key.pem`.
 2. **Enable GitHub Pages**: In repository **Settings -> Pages**, set **Source** to **GitHub Actions**.
 3. **Branching**: Maintain a release branch per OpenWrt series (e.g. `openwrt-25.12`) alongside `main`.
 4. **Publish**: Pushing package changes to `main` / `openwrt-*` or triggering **Publish OpenWrt APK v3 Feed** manually automatically resolves the latest GitHub release tag per package (from each package's `PKG_SOURCE_URL`/`URL`, or falls back to pinned `PKG_VERSION`), builds only changed or newly released packages as `<version>-r1`, signs and indexes them, and deploys to GitHub Pages. The daily scheduled run checks each package against the live GitHub Pages feed and skips any package whose `<version>-r1.apk` is already published.
