@@ -28,6 +28,10 @@ GO_PKG_LDFLAGS_X:=$(GO_PKG)/cmd/cli.version=$(PKG_VERSION)
 include $(INCLUDE_DIR)/package.mk
 include $(TOPDIR)/feeds/packages/lang/golang/golang-package.mk
 
+# Allow Go to download a newer toolchain when upstream go.mod requires a
+# newer version than OpenWrt's packaged golang1.27/host provides.
+GO_PKG_BUILD_VARS += GOTOOLCHAIN=auto
+
 define Package/ctrld
   SECTION:=net
   CATEGORY:=Network
