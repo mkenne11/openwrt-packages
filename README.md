@@ -51,12 +51,12 @@ All network services in this feed install **disabled by default** (`option enabl
 
 ### Supported Targets & Architecture (CI Matrix)
 
-This feed targets MediaTek Filogic and MT7622 devices (both share the `aarch64_cortex-a53` OpenWrt package architecture):
+This feed supports both MediaTek Filogic and MT7622 devices, which share the `aarch64_cortex-a53` OpenWrt package architecture. To avoid duplicate builds for the same architecture, CI compiles once using `mediatek/filogic` as the representative `aarch64_cortex-a53` SDK target (while `mediatek/mt7622` remains supported for local or manual SDK builds):
 
-| OpenWrt Target | OpenWrt Architecture (`DISTRIB_ARCH`) | Example Devices |
-| :--- | :--- | :--- |
-| `mediatek/filogic` | `aarch64_cortex-a53` | GL.iNet Flint 2 (MT6000), OpenWrt One, Banana Pi BPi-R3/R4, Asus TUF-AX4200 |
-| `mediatek/mt7622` | `aarch64_cortex-a53` | Linksys E8450 / Belkin RT3200, Xiaomi Redmi Router AX6S, Banana Pi BPi-R64 |
+| OpenWrt Target | OpenWrt Architecture (`DISTRIB_ARCH`) | CI Build Role | Example Devices |
+| :--- | :--- | :--- | :--- |
+| `mediatek/filogic` | `aarch64_cortex-a53` | Representative CI SDK target | GL.iNet Flint 2 (MT6000), OpenWrt One, Banana Pi BPi-R3/R4, Asus TUF-AX4200 |
+| `mediatek/mt7622` | `aarch64_cortex-a53` | Served by shared `aarch64_cortex-a53` feed | Linksys E8450 / Belkin RT3200, Xiaomi Redmi Router AX6S, Banana Pi BPi-R64 |
 
 ---
 

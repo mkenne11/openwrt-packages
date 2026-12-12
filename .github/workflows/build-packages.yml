@@ -7,11 +7,14 @@ on:
         description: "JSON array of OpenWrt release versions (e.g. [\"25.12.6\"])"
         type: string
         required: true
+      # Supported targets: mediatek/filogic and mediatek/mt7622 both share the
+      # aarch64_cortex-a53 package architecture, so CI builds once using
+      # mediatek/filogic as the representative aarch64_cortex-a53 SDK target.
       targets:
-        description: "JSON array of OpenWrt target/subtarget pairs"
+        description: "JSON array of representative OpenWrt target/subtarget pairs (mediatek/filogic builds aarch64_cortex-a53 for both mediatek/filogic and mediatek/mt7622)"
         type: string
         required: false
-        default: '["mediatek/filogic","mediatek/mt7622"]'
+        default: '["mediatek/filogic"]'
       packages:
         description: "Comma-separated package names to build, or 'all'"
         type: string
@@ -62,6 +65,10 @@ jobs:
           APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          if [ "${{ matrix.target }}" = "mediatek/filogic" ] || [ "${{ matrix.target }}" = "mediatek/mt7622" ]; then
+            echo "Building OpenWrt ${{ matrix.openwrt_version }} packages using SDK target '${{ matrix.target }}' (architecture aarch64_cortex-a53; supports both mediatek/filogic and mediatek/mt7622)"
+          fi
+
           build_args=(
             --target "${{ matrix.target }}"
             --package "${PACKAGES}"

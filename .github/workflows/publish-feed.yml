@@ -29,10 +29,13 @@ on:
         description: "Comma-separated package names to build, or 'all'"
         required: false
         default: "all"
+      # Both mediatek/filogic and mediatek/mt7622 share the aarch64_cortex-a53
+      # package architecture; CI defaults to mediatek/filogic and deduplicates
+      # multiple targets that map to the same architecture.
       targets:
-        description: "JSON array of OpenWrt target/subtarget pairs (mediatek/filogic, mediatek/mt7622)"
+        description: "JSON array of OpenWrt target/subtarget pairs (mediatek/filogic and mediatek/mt7622 both use aarch64_cortex-a53; duplicate-arch targets are deduplicated)"
         required: false
-        default: '["mediatek/filogic","mediatek/mt7622"]'
+        default: '["mediatek/filogic"]'
       deploy_pages:
         description: "Deploy built APK v3 repository to GitHub Pages"
         type: boolean
@@ -159,7 +162,49 @@ jobs:
           VERSIONS_JSON+="]"
           echo "Resolved OpenWrt versions: ${VERSIONS_JSON} (series: ${SERIES_ARRAY[*]})"
 
-          TARGETS="${INPUT_TARGETS:-[\"mediatek/filogic\",\"mediatek/mt7622\"]}"
+          # Supported targets & shared package architectures:
+          #   - mediatek/filogic -> aarch64_cortex-a53
+          #   - mediatek/mt7622  -> aarch64_cortex-a53
+          # Both targets share the aarch64_cortex-a53 package architecture, so CI builds
+          # once per unique architecture (defaulting to mediatek/filogic) and deduplicates
+          # any manually supplied targets that map to the same architecture.
+          RAW_TARGETS="${INPUT_TARGETS:-[\"mediatek/filogic\"]}"
+          DEDUP_TARGETS=()
+          ARCHS=()
+          declare -A SEEN_ARCH_TARGET=()
+          while IFS= read -r target; do
+            target="$(printf '%s' "$target" | tr -d '[:space:]')"
+            [ -n "$target" ] || continue
+            case "$target" in
+              mediatek/filogic|mediatek/mt7622) arch="aarch64_cortex-a53" ;;
+              *) arch="" ;;
+            esac
+            if [ -n "$arch" ]; then
+              if [ -n "${SEEN_ARCH_TARGET[$arch]:-}" ]; then
+                echo "::notice::Skipping duplicate ${arch} target '${target}' (already covered by '${SEEN_ARCH_TARGET[$arch]}'; both mediatek/filogic and mediatek/mt7622 share ${arch})."
+                continue
+              fi
+              SEEN_ARCH_TARGET["$arch"]="$target"
+              ARCHS+=("$arch")
+              if [ "$arch" = "aarch64_cortex-a53" ]; then
+                echo "Selected SDK target '${target}' for architecture '${arch}' (supports both mediatek/filogic and mediatek/mt7622)."
+              else
+                echo "Selected SDK target '${target}' for architecture '${arch}'."
+              fi
+            fi
+            DEDUP_TARGETS+=("$target")
+          done < <(printf '%s\n' "$RAW_TARGETS" | tr -d '[]"' | tr ',' '\n')
+
+          [ "${#DEDUP_TARGETS[@]}" -gt 0 ] || { echo "::error::No valid OpenWrt targets resolved from '${RAW_TARGETS}'"; exit 1; }
+
+          TARGETS="["
+          for i in "${!DEDUP_TARGETS[@]}"; do
+            [ "$i" -gt 0 ] && TARGETS+=","
+            TARGETS+="\"${DEDUP_TARGETS[$i]}\""
+          done
+          TARGETS+="]"
+          echo "Resolved deduplicated build targets: ${TARGETS} (architectures: ${ARCHS[*]:-unknown})"
+
           DEPLOY="${INPUT_DEPLOY:-true}"
           KEEP_VERSIONS="${INPUT_KEEP_VERSIONS:-5}"
           VERSION_MODE="${INPUT_VERSION_MODE:-latest}"
@@ -259,17 +304,6 @@ jobs:
             if [ -z "$BASE_URL" ]; then
               echo "::warning::GitHub Pages base URL is empty; proceeding with scheduled build"
             else
-              ARCHS=()
-              while IFS= read -r target; do
-                case "$target" in
-                  mediatek/filogic|mediatek/mt7622) arch="aarch64_cortex-a53" ;;
-                  *) arch="" ;;
-                esac
-                if [ -n "$arch" ] && [[ ! " ${ARCHS[*]} " == *" ${arch} "* ]]; then
-                  ARCHS+=("$arch")
-                fi
-              done < <(printf '%s\n' "$TARGETS" | tr -d '[]"' | tr ',' '\n')
-
               if [ "${#ARCHS[@]}" -gt 0 ]; then
                 TMP_DIR="$(mktemp -d)"
                 trap 'rm -rf "$TMP_DIR"' EXIT
