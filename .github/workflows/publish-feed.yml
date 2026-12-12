@@ -68,6 +68,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Resolve OpenWrt versions, deduplicated targets, candidate packages, and target versions
   prepare-matrix:
     runs-on: ubuntu-latest
     outputs:
@@ -90,6 +91,7 @@ jobs:
         if: github.event_name == 'schedule'
         uses: actions/configure-pages@v6
 
+      # Compute OpenWrt versions, deduplicated targets, candidate packages, and build versions
       - id: set
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -108,6 +110,8 @@ jobs:
           mapfile -t CI_VERSIONS < <(grep -E '^[[:space:]]*OPENWRT_VERSIONS:' .github/workflows/ci.yml | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?')
 
           RAW_VERSIONS=()
+
+          # Select OpenWrt versions from manual input, release branch name, or ci.yml defaults
           if [ -n "$INPUT_VERSIONS" ]; then
             mapfile -t RAW_VERSIONS < <(printf '%s\n' "$INPUT_VERSIONS" | tr ',[]"' '\n' | awk 'NF')
           elif [[ "${GITHUB_REF_NAME}" == openwrt-* ]]; then
@@ -122,11 +126,13 @@ jobs:
             RAW_VERSIONS=("${CI_VERSIONS[@]}")
           fi
 
+          # Abort if no OpenWrt release versions could be determined
           if [ "${#RAW_VERSIONS[@]}" -eq 0 ]; then
             echo "::error::Failed to read OPENWRT_VERSIONS from .github/workflows/ci.yml"
             exit 1
           fi
 
+          # Validate each version, expand major.minor series to full release versions, and deduplicate
           VERSIONS_ARRAY=()
           SERIES_ARRAY=()
           for raw in "${RAW_VERSIONS[@]}"; do
@@ -154,6 +160,7 @@ jobs:
             [[ " ${SERIES_ARRAY[*]} " == *" ${series} "* ]] || SERIES_ARRAY+=("$series")
           done
 
+          # Serialize deduplicated OpenWrt release versions as a JSON array for matrix input
           VERSIONS_JSON="["
           for i in "${!VERSIONS_ARRAY[@]}"; do
             [ "$i" -gt 0 ] && VERSIONS_JSON+=","
@@ -172,6 +179,8 @@ jobs:
           DEDUP_TARGETS=()
           ARCHS=()
           declare -A SEEN_ARCH_TARGET=()
+
+          # Parse requested targets and map each to its OpenWrt package architecture
           while IFS= read -r target; do
             target="$(printf '%s' "$target" | tr -d '[:space:]')"
             [ -n "$target" ] || continue
@@ -179,6 +188,8 @@ jobs:
               mediatek/filogic|mediatek/mt7622) arch="aarch64_cortex-a53" ;;
               *) arch="" ;;
             esac
+            
+            # Keep only the first target per architecture and skip duplicate-arch entries
             if [ -n "$arch" ]; then
               if [ -n "${SEEN_ARCH_TARGET[$arch]:-}" ]; then
                 echo "::notice::Skipping duplicate ${arch} target '${target}' (already covered by '${SEEN_ARCH_TARGET[$arch]}'; both mediatek/filogic and mediatek/mt7622 share ${arch})."
@@ -197,6 +208,7 @@ jobs:
 
           [ "${#DEDUP_TARGETS[@]}" -gt 0 ] || { echo "::error::No valid OpenWrt targets resolved from '${RAW_TARGETS}'"; exit 1; }
 
+          # Serialize deduplicated targets as a JSON array for the build matrix
           TARGETS="["
           for i in "${!DEDUP_TARGETS[@]}"; do
             [ "$i" -gt 0 ] && TARGETS+=","
@@ -205,6 +217,7 @@ jobs:
           TARGETS+="]"
           echo "Resolved deduplicated build targets: ${TARGETS} (architectures: ${ARCHS[*]:-unknown})"
 
+          # Apply defaults for Pages deployment, version retention, and resolution mode
           DEPLOY="${INPUT_DEPLOY:-true}"
           KEEP_VERSIONS="${INPUT_KEEP_VERSIONS:-5}"
           VERSION_MODE="${INPUT_VERSION_MODE:-latest}"
@@ -223,6 +236,7 @@ jobs:
 
           # Determine candidate packages based on trigger event
           CANDIDATE_PKGS=()
+          # Select requested packages on manual dispatch, changed packages on push, or all on schedule
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_PACKAGES" ] && [ "$INPUT_PACKAGES" != "all" ]; then
             IFS=',' read -r -a CANDIDATE_PKGS <<< "$INPUT_PACKAGES"
           elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [[ ! "$PUSH_BEFORE_SHA" =~ ^0+$ ]] && git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
@@ -233,6 +247,7 @@ jobs:
                 scripts/*|.github/workflows/*|keys/*) BUILD_ALL=1; break ;;
               esac
             done
+            # Rebuild all packages when shared files changed; otherwise include only modified packages
             if [ "$BUILD_ALL" -eq 1 ]; then
               CANDIDATE_PKGS=("${ALL_PKGS[@]}")
             else
@@ -268,6 +283,7 @@ jobs:
             ovr="${OVERRIDES[$pkg]:-}"
             ovr="${ovr#v}"
 
+            # Apply version precedence: explicit override > latest/unpinned GitHub release > pinned Makefile
             if [ -n "$ovr" ] && [ "$ovr" != "latest" ] && [ "$ovr" != "pinned" ]; then
               ver="$ovr"
             elif [ "$ovr" = "latest" ] || [ "$pinned_ver" = "latest" ] || { [ -z "$ovr" ] && [ "$VERSION_MODE" = "latest" ]; }; then
@@ -276,6 +292,7 @@ jobs:
                 -e 's|^[[:space:]]*URL:=.*github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+).*|\1|p' \
                 "$mk" | head -n 1 || true)"
               repo="${repo%.git}"
+              # Query GitHub API for the latest release tag when a GitHub repository URL is found
               if [ -n "$repo" ]; then
                 tag="$(curl -fsSL --retry 3 --retry-delay 5 \
                   -H "Accept: application/vnd.github+json" \
@@ -284,6 +301,7 @@ jobs:
                   | sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
                 [ -n "$tag" ] || { echo "::error::Failed to resolve latest release tag for ${pkg} (github.com/${repo})"; exit 1; }
                 ver="${tag#v}"
+              # Fail if an unpinned PKG_VERSION:=latest package lacks a GitHub URL; otherwise fall back to pinned
               elif [ "$pinned_ver" = "latest" ]; then
                 echo "::error::Package '${pkg}' uses PKG_VERSION:=latest but has no GitHub release URL in ${mk}"
                 exit 1
@@ -304,6 +322,7 @@ jobs:
             if [ -z "$BASE_URL" ]; then
               echo "::warning::GitHub Pages base URL is empty; proceeding with scheduled build"
             else
+              # Download live SHA256SUMS manifests from GitHub Pages for each series and architecture
               if [ "${#ARCHS[@]}" -gt 0 ]; then
                 TMP_DIR="$(mktemp -d)"
                 trap 'rm -rf "$TMP_DIR"' EXIT
@@ -322,6 +341,7 @@ jobs:
                   done
                 done
 
+                # Compare each candidate <pkg>-<ver>-r1.apk against the live feed and queue missing ones
                 if [ "$INDEX_MISSING" -eq 0 ]; then
                   BUILD_PKGS=()
                   for pkg in "${CANDIDATE_PKGS[@]}"; do
@@ -339,6 +359,7 @@ jobs:
                         fi
                       done
                     done
+                    # Add package to build queue if missing from any live feed index, else log as current
                     if [ "$missing" -eq 1 ]; then
                       BUILD_PKGS+=("$pkg")
                     else
@@ -350,6 +371,7 @@ jobs:
             fi
           fi
 
+          # Finalize build package list and export resolved matrix outputs (skipping build if up to date)
           SHOULD_BUILD="true"
           FINAL_PACKAGES=""
           FINAL_PKG_VERSIONS=""
@@ -366,6 +388,7 @@ jobs:
             echo "Packages to build: ${FINAL_PACKAGES} (${FINAL_PKG_VERSIONS})"
           fi
 
+          # Export resolved matrix configuration and build flags to job outputs
           echo "openwrt_versions=${VERSIONS_JSON}" >> "$GITHUB_OUTPUT"
           echo "packages=${FINAL_PACKAGES}" >> "$GITHUB_OUTPUT"
           echo "targets=${TARGETS}" >> "$GITHUB_OUTPUT"
@@ -375,6 +398,7 @@ jobs:
           echo "package_versions=${FINAL_PKG_VERSIONS}" >> "$GITHUB_OUTPUT"
           echo "should_build=${SHOULD_BUILD}" >> "$GITHUB_OUTPUT"
 
+  # Compile and sign selected packages across the resolved OpenWrt version/target matrix
   build:
     needs: prepare-matrix
     if: needs.prepare-matrix.outputs.should_build == 'true'
@@ -389,6 +413,7 @@ jobs:
     secrets:
       APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
 
+  # Merge built APKs with live feed versions, prune old releases, re-sign packages.adb, and stage Pages site
   publish:
     needs: [prepare-matrix, build]
     if: needs.prepare-matrix.outputs.should_build == 'true' && needs.prepare-matrix.outputs.deploy_pages == 'true'
@@ -419,6 +444,7 @@ jobs:
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
           APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
         run: |
+          # Write ECDSA signing private key with restricted permissions
           mkdir -p keys
           (
             umask 077
@@ -426,10 +452,12 @@ jobs:
           )
           test -s keys/private-key.pem
 
+          # Locate the exported static host apk v3 binary and ensure scripts are executable
           APK_HOST_BIN="$(find staging-tools -type f -name 'apk-host' | head -n 1)"
           test -n "$APK_HOST_BIN"
           chmod +x "$APK_HOST_BIN" scripts/publish-feed.sh
 
+          # Merge newly built APKs with live feed packages, prune old versions, re-sign, and render HTML indexes
           ./scripts/publish-feed.sh \
             --staging-dir staging \
             --public-dir public \
@@ -444,6 +472,7 @@ jobs:
         with:
           path: public
 
+  # Deploy the staged APK v3 repository and HTML indexes to GitHub Pages
   deploy:
     needs: [prepare-matrix, publish]
     if: needs.prepare-matrix.outputs.should_build == 'true' && needs.prepare-matrix.outputs.deploy_pages == 'true'

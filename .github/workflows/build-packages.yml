@@ -65,10 +65,12 @@ jobs:
           APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          # Log shared aarch64_cortex-a53 architecture coverage for MediaTek targets
           if [ "${{ matrix.target }}" = "mediatek/filogic" ] || [ "${{ matrix.target }}" = "mediatek/mt7622" ]; then
             echo "Building OpenWrt ${{ matrix.openwrt_version }} packages using SDK target '${{ matrix.target }}' (architecture aarch64_cortex-a53; supports both mediatek/filogic and mediatek/mt7622)"
           fi
 
+          # Assemble build-apk.sh arguments for this matrix target and OpenWrt version
           build_args=(
             --target "${{ matrix.target }}"
             --package "${PACKAGES}"
@@ -78,6 +80,7 @@ jobs:
           )
           [ -n "$PACKAGE_VERSIONS" ] && build_args+=(--version "$PACKAGE_VERSIONS")
 
+          # Write ECDSA signing key with restricted permissions and export host apk binary when publishing
           if [ "$SIGN_AND_UPLOAD" = "true" ]; then
             mkdir -p keys
             (
@@ -88,9 +91,11 @@ jobs:
             build_args+=(--export-apk-bin .build/apk-host)
           fi
 
+          # Run native OpenWrt SDK build script to compile and index requested packages
           chmod +x scripts/build-apk.sh
           ./scripts/build-apk.sh "${build_args[@]}"
 
+          # Locate generated architecture output dir and verify packages.adb and SHA256SUMS
           SERIES="$(printf '%s\n' "${OPENWRT_VERSION}" | awk -F. '{print $1 "." $2}')"
           ARCH_DIR="$(find "dist/${SERIES}" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
           test -n "$ARCH_DIR"
@@ -99,6 +104,7 @@ jobs:
           test -f "${ARCH_DIR}/SHA256SUMS"
           (cd "$ARCH_DIR" && sha256sum -c SHA256SUMS)
 
+          # Confirm an .apk artifact was produced for every explicitly requested package
           if [ "$PACKAGES" != "all" ]; then
             IFS=',' read -r -a REQ_PKGS <<< "$PACKAGES"
             for pkg in "${REQ_PKGS[@]}"; do
@@ -108,11 +114,13 @@ jobs:
             done
           fi
 
+          # Verify public signing key and exported host apk binary exist for downstream publishing
           if [ "$SIGN_AND_UPLOAD" = "true" ]; then
             test -f "${ARCH_DIR}/public-key.pem"
             test -x .build/apk-host
           fi
 
+          # Export OpenWrt series and target slug for subsequent artifact upload steps
           TARGET_SLUG="$(printf '%s' "${{ matrix.target }}" | tr '/' '-')"
           echo "SERIES=${SERIES}" >> "$GITHUB_ENV"
           echo "ARTIFACT_TARGET=${TARGET_SLUG}" >> "$GITHUB_ENV"

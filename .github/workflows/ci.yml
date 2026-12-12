@@ -77,18 +77,22 @@ jobs:
           PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           BASE_SHA=""
+
+          # Select the base commit SHA from pull request or push event metadata
           if [ "$EVENT_NAME" = "pull_request" ]; then
             BASE_SHA="$PR_BASE_SHA"
           elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [[ ! "$PUSH_BEFORE_SHA" =~ ^0+$ ]]; then
             BASE_SHA="$PUSH_BEFORE_SHA"
           fi
 
+          # Fall back to building all feed packages if the base commit cannot be resolved
           if [ -z "$BASE_SHA" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             echo "Base commit unavailable; building all feed packages."
             echo "packages=all" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
+          # List files changed since the base commit and skip compilation if none changed
           mapfile -t CHANGED_FILES < <(git diff --name-only "${BASE_SHA}...HEAD")
           if [ "${#CHANGED_FILES[@]}" -eq 0 ]; then
             echo "No changed files detected; skipping SDK compile test."
@@ -96,6 +100,7 @@ jobs:
             exit 0
           fi
 
+          # Rebuild all packages when shared build scripts, workflows, Makefile, or keys change
           for f in "${CHANGED_FILES[@]}"; do
             case "$f" in
               scripts/*|.github/workflows/*|Makefile|keys/*)
@@ -106,6 +111,7 @@ jobs:
             esac
           done
 
+          # Map changed file paths to the feed packages they belong to
           mapfile -t ALL_PKG_PATHS < <(make -s list-packages)
           CHANGED_PKGS=()
           for pkg_path in "${ALL_PKG_PATHS[@]}"; do
@@ -120,6 +126,7 @@ jobs:
             done
           done
 
+          # Export comma-separated changed package names (or empty to skip build-test)
           if [ "${#CHANGED_PKGS[@]}" -eq 0 ]; then
             echo "No package or build files changed; skipping SDK compile test."
             echo "packages=" >> "$GITHUB_OUTPUT"
