@@ -30,6 +30,8 @@ GO_PKG:=github.com/caddyserver/caddy/v2
 GO_PKG_BUILD_PKG:=github.com/caddyserver/caddy/v2/cmd/caddy
 GO_PKG_INSTALL_BIN_PATH:=/usr/sbin
 GO_PKG_INSTALL_EXTRA:=browse\.html
+GO_PKG_TAGS:=nobadger,nomysql,nopgx
+GO_PKG_LDFLAGS:=-s -w
 GO_PKG_LDFLAGS_X:=$(GO_PKG).CustomVersion=v$(PKG_VERSION)
 
 # Include OpenWrt package and Go build macros

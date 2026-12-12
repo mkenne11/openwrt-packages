@@ -9,6 +9,8 @@ OpenWrt 25.12+ package definition for [Caddy](https://github.com/caddyserver/cad
 
 This package compiles standard upstream Caddy (`github.com/caddyserver/caddy/v2/cmd/caddy` with standard modules) from Go source using the official OpenWrt `golang-package.mk` framework and bundles native UCI configuration (`/etc/config/caddy`) and a `procd` init script (`/etc/init.d/caddy`).
 
+To reduce binary and package size for router flash storage, the build strips debug symbols (`-s -w`) and compiles with Go build tags `nobadger,nomysql,nopgx`. This excludes the optional BadgerDB, MySQL, and PostgreSQL (`pgx`) database storage drivers pulled in for external-database PKI/ACME CA storage—standard filesystem storage (`/etc/caddy/data`), automatic HTTPS, reverse proxying, and file serving are unaffected.
+
 Unlike pinned packages, `net/caddy/Makefile` does not pin a static upstream version (`PKG_VERSION:=latest`, `PKG_HASH:=skip`); `scripts/build-apk.sh` and CI workflows automatically fetch the latest upstream release from `https://github.com/caddyserver/caddy` before every build. (If compiling standalone via `feeds.conf` without `scripts/build-apk.sh`, pass an explicit `PKG_VERSION=<ver>`.)
 
 See the [repository README](../../README.md) for feed setup, building, and repository hosting instructions.
