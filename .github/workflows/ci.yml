@@ -92,10 +92,17 @@ jobs:
             exit 0
           fi
 
-          # List files changed since the base commit and skip compilation if none changed
-          mapfile -t CHANGED_FILES < <(git diff --name-only "${BASE_SHA}...HEAD")
+          # List non-Markdown files changed since the base commit and skip compilation if none changed
+          mapfile -t RAW_CHANGED_FILES < <(git diff --name-only "${BASE_SHA}...HEAD")
+          CHANGED_FILES=()
+          for f in "${RAW_CHANGED_FILES[@]}"; do
+            case "$f" in
+              *.md) continue ;;
+              *) CHANGED_FILES+=("$f") ;;
+            esac
+          done
           if [ "${#CHANGED_FILES[@]}" -eq 0 ]; then
-            echo "No changed files detected; skipping SDK compile test."
+            echo "No non-Markdown changed files detected; skipping SDK compile test."
             echo "packages=" >> "$GITHUB_OUTPUT"
             exit 0
           fi

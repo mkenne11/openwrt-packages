@@ -16,6 +16,7 @@ on:
       - ".github/workflows/build-packages.yml"
       - ".github/workflows/ci.yml"
       - ".github/workflows/publish-feed.yml"
+      - "!**/*.md"
   schedule:
     # Daily check at 04:00 UTC to build & publish new upstream releases
     - cron: "0 4 * * *"
@@ -240,7 +241,14 @@ jobs:
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_PACKAGES" ] && [ "$INPUT_PACKAGES" != "all" ]; then
             IFS=',' read -r -a CANDIDATE_PKGS <<< "$INPUT_PACKAGES"
           elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [[ ! "$PUSH_BEFORE_SHA" =~ ^0+$ ]] && git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
-            mapfile -t CHANGED_FILES < <(git diff --name-only "${PUSH_BEFORE_SHA}...HEAD")
+            mapfile -t RAW_CHANGED_FILES < <(git diff --name-only "${PUSH_BEFORE_SHA}...HEAD")
+            CHANGED_FILES=()
+            for f in "${RAW_CHANGED_FILES[@]}"; do
+              case "$f" in
+                *.md) continue ;;
+                *) CHANGED_FILES+=("$f") ;;
+              esac
+            done
             BUILD_ALL=0
             for f in "${CHANGED_FILES[@]}"; do
               case "$f" in
@@ -377,7 +385,11 @@ jobs:
           FINAL_PKG_VERSIONS=""
           if [ "${#BUILD_PKGS[@]}" -eq 0 ]; then
             SHOULD_BUILD="false"
-            echo "::notice::All target packages are already up to date in GitHub Pages feed; skipping build and publish."
+            if [ "$EVENT_NAME" = "schedule" ]; then
+              echo "::notice::All target packages are already up to date in GitHub Pages feed; skipping build and publish."
+            else
+              echo "::notice::No non-Markdown package or build changes detected; skipping build and publish."
+            fi
           else
             FINAL_PACKAGES="$(IFS=','; echo "${BUILD_PKGS[*]}")"
             VER_PAIRS=()
