@@ -17,6 +17,26 @@ See the [repository README](../../README.md) for feed setup, building, and repos
 
 ---
 
+## Resource Usage
+
+Typical resource footprint for the `aarch64_cortex-a53` OpenWrt 25.12+ build (e.g., MediaTek Filogic / MT7622 routers). Actual runtime usage varies with workload, number of sites/certificates, and Go garbage collector behavior.
+
+| Resource | Typical Usage | Notes |
+| :--- | :--- | :--- |
+| **Storage (installed binary)** | ~45 MiB uncompressed | `/usr/sbin/caddy` (stripped with `-s -w` and `nobadger,nomysql,nopgx`); ~16–25 MiB on compressed overlays (UBIFS/JFFS2), full ~45 MiB on uncompressed overlays (ext4/F2FS/eMMC) |
+| **Memory (RAM)** | ~20–40 MiB idle<br>~40–100+ MiB active | Depends on concurrent connections, TLS/HTTP3 (QUIC) buffers, and Go GC headroom (`GOGC=100` default). **256 MiB+ RAM** recommended |
+| **CPU** | ~0–1% idle<br>Low–moderate active | Light reverse proxying uses low single-digit % CPU; scales with TLS handshakes, HTTP/3 (QUIC), and response compression (benefits from ARMv8 crypto extensions where present) |
+
+To check live usage on your router:
+
+```sh
+ls -lh /usr/sbin/caddy
+df -h /overlay
+grep -E 'VmRSS|VmSize' /proc/$(pidof caddy)/status
+```
+
+---
+
 ## Installation
 
 ### From the Hosted APK v3 Feed (Recommended)

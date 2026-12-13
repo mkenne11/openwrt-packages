@@ -11,6 +11,10 @@ This repository works both as:
 1. A **hosted APK v3 binary repository** (published via GitHub Pages) that OpenWrt 25.12+ routers can add directly to `/etc/apk/repositories.d/`.
 2. A standard **OpenWrt source feed** (`<category>/<package>/Makefile`) that OpenWrt Buildroot and SDK users can add to `feeds.conf`.
 
+The package repository URL is https://mkenne11.github.io/openwrt-packages/ and is structured using the following hierachy:
+- OpenWrt version e.g. 25.12.x.
+- CPU architecture e.g. aarch64_cortex-a53.
+
 ## Available Packages
 
 | Package | Category | Description | Documentation |
@@ -103,21 +107,3 @@ Artifacts are written to `dist/<openwrt-series>/<arch>/` (for example, `dist/25.
 - `packages.adb` — APK v3 repository index covering all built packages
 - `SHA256SUMS` — SHA-256 checksums
 - `public-key.pem` — ECDSA public key (present when signed)
-
----
-
-## 4. Publishing the Feed on GitHub
-
-1. **Configure signing secret**: Generate an ECDSA NIST P-384 private key (`openssl ecparam -name secp384r1 -genkey -noout -out keys/private-key.pem`), store its contents in GitHub repository secret **`APK_SIGNING_PRIVATE_KEY`**, and commit only the matching public key at `keys/public-key.pem`. Never commit `keys/private-key.pem`.
-2. **Enable GitHub Pages**: In repository **Settings -> Pages**, set **Source** to **GitHub Actions**.
-3. **Branching**: Maintain a release branch per OpenWrt series (e.g. `openwrt-25.12`) alongside `main`.
-4. **Publish**: Pushing package changes to `main` / `openwrt-*` or triggering **Publish OpenWrt APK v3 Feed** manually automatically resolves the latest GitHub release tag per package (from each package's `PKG_SOURCE_URL`/`URL`, or falls back to pinned `PKG_VERSION`), builds only changed or newly released packages as `<version>-r1`, signs and indexes them, and deploys to GitHub Pages. The daily scheduled run checks each package against the live GitHub Pages feed and skips any package whose `<version>-r1.apk` is already published.
-5. **Multi-version retention & overwrite**: Each publish run merges newly built `.apk` files with previously published versions from GitHub Pages, overwriting any existing `<version>-r1.apk` (and superseding any older `-rN` of the same version), keeps the newest **5** versions per package by default (configurable via the `keep_versions` workflow input; `0` = keep all), and re-signs `packages.adb`. On a router, run `apk policy <pkg>` (e.g. `apk policy caddy` or `apk policy ctrld`) to list all retained versions, `apk add <pkg>=<version>-r1` to pin a specific one, or `apk fix --reinstall <pkg>` to refresh an overwritten `<version>-r1` package.
-
----
-
-## Adding New Packages
-
-1. Create `<category>/<package-name>/Makefile` (e.g. `net/<pkg>/Makefile` or `utils/<pkg>/Makefile`) following [OpenWrt Package Policies](https://openwrt.org/docs/guide-developer/package-policies).
-2. Run `make list-packages` and `make check` to verify discovery and syntax.
-3. Build locally with `make build TARGET=mediatek/filogic PACKAGE=<package-name>`.

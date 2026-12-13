@@ -13,6 +13,26 @@ See the [repository README](../../README.md) for feed setup, building, and repos
 
 ---
 
+## Resource Usage
+
+Typical resource footprint for the `aarch64_cortex-a53` OpenWrt 25.12+ build (e.g., MediaTek Filogic / MT7622 routers). Actual runtime usage varies with DNS query volume, optional caching, and Go garbage collector behavior.
+
+| Resource | Typical Usage | Notes |
+| :--- | :--- | :--- |
+| **Storage (installed binary)** | ~32 MiB uncompressed | `/usr/sbin/ctrld` (measured ~32.1 MiB for `ctrld` 1.5.13, compiled without `-s -w` stripping); ~16–20 MiB on compressed overlays (UBIFS/JFFS2), full ~32 MiB on uncompressed overlays (ext4/F2FS/eMMC) |
+| **Memory (RAM)** | ~15–30 MiB idle<br>~25–60 MiB active | Depends on query rate, in-memory DNS cache size (`cache_size` if enabled), and Go GC headroom. **128–256 MiB+ RAM** recommended |
+| **CPU** | < 1% idle<br>< 1–5% active | Very light under typical home/SOHO DNS traffic, with brief spikes during startup self-checks or upstream DoH/DoT/DoQ/DoH3 TLS/QUIC handshakes |
+
+To check live usage on your router:
+
+```sh
+ls -lh /usr/sbin/ctrld
+df -h /overlay
+grep -E 'VmRSS|VmSize' /proc/$(pidof ctrld)/status
+```
+
+---
+
 ## Installation
 
 ### From the Hosted APK v3 Feed (Recommended)
