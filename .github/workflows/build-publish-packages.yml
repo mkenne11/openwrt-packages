@@ -159,6 +159,7 @@ jobs:
     needs: prepare-matrix
     if: needs.prepare-matrix.outputs.should_build == 'true'
     runs-on: ubuntu-latest
+    environment: ${{ needs.prepare-matrix.outputs.sign_and_upload == 'true' && 'github-pages' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -263,6 +264,7 @@ jobs:
     needs: [prepare-matrix, build]
     if: needs.prepare-matrix.outputs.should_build == 'true' && needs.prepare-matrix.outputs.deploy_pages == 'true'
     runs-on: ubuntu-latest
+    environment: github-pages
     permissions:
       contents: read
       pages: read
