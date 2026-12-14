@@ -1,6 +1,7 @@
 name: Publish OpenWrt APK v3 Feed
 
 on:
+  pull_request:
   push:
     branches:
       - main
@@ -10,11 +11,9 @@ on:
       - "utils/**"
       - "admin/**"
       - "libs/**"
-      - "keys/public-key.pem"
-      - "scripts/build-apk.sh"
-      - "scripts/publish-feed.sh"
-      - ".github/workflows/build-packages.yml"
-      - ".github/workflows/ci.yml"
+      - "keys/**"
+      - "scripts/**"
+      - "Makefile"
       - ".github/workflows/publish-feed.yml"
       - "!**/*.md"
   schedule:
@@ -23,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       openwrt_versions:
-        description: "OpenWrt release version override (comma-separated, e.g. 25.12.6; defaults to OPENWRT_VERSIONS in ci.yml)"
+        description: "OpenWrt release version override (comma-separated, e.g. 25.12.6; defaults to OPENWRT_VERSIONS)"
         required: false
         default: ""
       packages:
@@ -61,21 +60,64 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
+
+env:
+  OPENWRT_VERSIONS: '["25.12.6"]'
 
 concurrency:
-  group: "pages-apk-feed"
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'pull_request' && format('pr-ci-{0}', github.ref) || 'pages-apk-feed' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Validate shell scripts, init files, feed discovery, and repository hygiene before building
+  lint:
+    name: Syntax, Lint & Feed Hygiene
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
+
+      - name: Run syntax & shellcheck checks
+        run: make check
+
+      - name: Verify feed package discovery and hygiene
+        run: |
+          PKGS="$(make -s list-packages)"
+          echo "Discovered feed packages:"
+          echo "$PKGS"
+          test -n "$PKGS"
+
+          # Ensure no private signing keys are committed
+          if find . -name '*private-key*.pem' -not -path './.git/*' | grep -q .; then
+            echo "::error::Private key file detected in repository!"
+            exit 1
+          fi
+
+          # Ensure every package Makefile has an SPDX header and hash directive
+          for pkg in $PKGS; do
+            mk="${pkg}/Makefile"
+            grep -q 'SPDX-License-Identifier:' "$mk" || { echo "::error::Missing SPDX header in ${mk}"; exit 1; }
+            grep -qE '^PKG_(HASH|MIRROR_HASH):=' "$mk" || { echo "::error::Missing PKG_HASH/PKG_MIRROR_HASH in ${mk}"; exit 1; }
+          done
+
   # Resolve OpenWrt versions, deduplicated targets, candidate packages, and target versions
   prepare-matrix:
+    name: Resolve Build Matrix & Versions
+    needs: lint
+    if: ${{ !cancelled() && (needs.lint.result == 'success' || needs.lint.result == 'skipped') }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
     outputs:
       openwrt_versions: ${{ steps.set.outputs.openwrt_versions }}
       packages: ${{ steps.set.outputs.packages }}
       targets: ${{ steps.set.outputs.targets }}
+      sign_and_upload: ${{ steps.set.outputs.sign_and_upload }}
       deploy_pages: ${{ steps.set.outputs.deploy_pages }}
       keep_versions: ${{ steps.set.outputs.keep_versions }}
       version_mode: ${{ steps.set.outputs.version_mode }}
@@ -96,6 +138,7 @@ jobs:
       - id: set
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
           INPUT_VERSIONS: ${{ github.event.inputs.openwrt_versions }}
@@ -107,29 +150,29 @@ jobs:
           INPUT_PACKAGE_VERSIONS: ${{ github.event.inputs.package_versions }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Resolve OpenWrt release versions and major.minor series
-          mapfile -t CI_VERSIONS < <(grep -E '^[[:space:]]*OPENWRT_VERSIONS:' .github/workflows/ci.yml | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?')
+          # Resolve default OpenWrt release versions from workflow env
+          mapfile -t DEFAULT_VERSIONS < <(printf '%s\n' "${OPENWRT_VERSIONS}" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?')
 
           RAW_VERSIONS=()
 
-          # Select OpenWrt versions from manual input, release branch name, or ci.yml defaults
+          # Select OpenWrt versions from manual input, release branch name, or workflow defaults
           if [ -n "$INPUT_VERSIONS" ]; then
             mapfile -t RAW_VERSIONS < <(printf '%s\n' "$INPUT_VERSIONS" | tr ',[]"' '\n' | awk 'NF')
           elif [[ "${GITHUB_REF_NAME}" == openwrt-* ]]; then
             branch_ver="${GITHUB_REF_NAME#openwrt-}"
-            for v in "${CI_VERSIONS[@]}"; do
+            for v in "${DEFAULT_VERSIONS[@]}"; do
               if [ "$v" = "$branch_ver" ] || [[ "$v" == "${branch_ver}."* ]]; then
                 RAW_VERSIONS+=("$v")
               fi
             done
             [ "${#RAW_VERSIONS[@]}" -gt 0 ] || RAW_VERSIONS=("$branch_ver")
           else
-            RAW_VERSIONS=("${CI_VERSIONS[@]}")
+            RAW_VERSIONS=("${DEFAULT_VERSIONS[@]}")
           fi
 
           # Abort if no OpenWrt release versions could be determined
           if [ "${#RAW_VERSIONS[@]}" -eq 0 ]; then
-            echo "::error::Failed to read OPENWRT_VERSIONS from .github/workflows/ci.yml"
+            echo "::error::OPENWRT_VERSIONS must contain at least one OpenWrt version"
             exit 1
           fi
 
@@ -143,7 +186,7 @@ jobs:
             elif [[ "$raw" =~ ^([0-9]+\.[0-9]+)$ ]]; then
               series="${BASH_REMATCH[1]}"
               ver=""
-              for v in "${CI_VERSIONS[@]}"; do
+              for v in "${DEFAULT_VERSIONS[@]}"; do
                 if [[ "$v" == "${series}."* ]]; then
                   ver="$v"
                   break
@@ -189,7 +232,7 @@ jobs:
               mediatek/filogic|mediatek/mt7622) arch="aarch64_cortex-a53" ;;
               *) arch="" ;;
             esac
-            
+
             # Keep only the first target per architecture and skip duplicate-arch entries
             if [ -n "$arch" ]; then
               if [ -n "${SEEN_ARCH_TARGET[$arch]:-}" ]; then
@@ -218,8 +261,14 @@ jobs:
           TARGETS+="]"
           echo "Resolved deduplicated build targets: ${TARGETS} (architectures: ${ARCHS[*]:-unknown})"
 
-          # Apply defaults for Pages deployment, version retention, and resolution mode
-          DEPLOY="${INPUT_DEPLOY:-true}"
+          # Enforce unsigned compile-only mode on pull requests; sign & deploy on trusted events
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            SIGN_AND_UPLOAD="false"
+            DEPLOY="false"
+          else
+            SIGN_AND_UPLOAD="true"
+            DEPLOY="${INPUT_DEPLOY:-true}"
+          fi
           KEEP_VERSIONS="${INPUT_KEEP_VERSIONS:-5}"
           VERSION_MODE="${INPUT_VERSION_MODE:-latest}"
 
@@ -237,36 +286,59 @@ jobs:
 
           # Determine candidate packages based on trigger event
           CANDIDATE_PKGS=()
-          # Select requested packages on manual dispatch, changed packages on push, or all on schedule
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_PACKAGES" ] && [ "$INPUT_PACKAGES" != "all" ]; then
             IFS=',' read -r -a CANDIDATE_PKGS <<< "$INPUT_PACKAGES"
-          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE_SHA" ] && [[ ! "$PUSH_BEFORE_SHA" =~ ^0+$ ]] && git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
-            mapfile -t RAW_CHANGED_FILES < <(git diff --name-only "${PUSH_BEFORE_SHA}...HEAD")
-            CHANGED_FILES=()
-            for f in "${RAW_CHANGED_FILES[@]}"; do
-              case "$f" in
-                *.md) continue ;;
-                *) CHANGED_FILES+=("$f") ;;
-              esac
-            done
-            BUILD_ALL=0
-            for f in "${CHANGED_FILES[@]}"; do
-              case "$f" in
-                scripts/*|.github/workflows/*|keys/*) BUILD_ALL=1; break ;;
-              esac
-            done
-            # Rebuild all packages when shared files changed; otherwise include only modified packages
-            if [ "$BUILD_ALL" -eq 1 ]; then
+          elif [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "push" ]; then
+            BASE_SHA=""
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              BASE_SHA="$PR_BASE_SHA"
+            elif [ -n "$PUSH_BEFORE_SHA" ] && [[ ! "$PUSH_BEFORE_SHA" =~ ^0+$ ]]; then
+              BASE_SHA="$PUSH_BEFORE_SHA"
+            fi
+
+            if [ -z "$BASE_SHA" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              echo "Base commit unavailable; selecting all feed packages."
               CANDIDATE_PKGS=("${ALL_PKGS[@]}")
             else
-              for name in "${ALL_PKGS[@]}"; do
-                for f in "${CHANGED_FILES[@]}"; do
-                  if [[ "$f" == "${PKG_PATH[$name]}/"* ]]; then
-                    CANDIDATE_PKGS+=("$name")
-                    break
-                  fi
-                done
+              mapfile -t RAW_CHANGED_FILES < <(git diff --name-only "${BASE_SHA}...HEAD")
+              CHANGED_FILES=()
+              for f in "${RAW_CHANGED_FILES[@]}"; do
+                case "$f" in
+                  *.md) continue ;;
+                  *) CHANGED_FILES+=("$f") ;;
+                esac
               done
+
+              BUILD_ALL=0
+              for f in "${CHANGED_FILES[@]}"; do
+                case "$f" in
+                  scripts/*|.github/workflows/*|keys/*)
+                    BUILD_ALL=1
+                    break
+                    ;;
+                  Makefile)
+                    # Compile-test all packages on PR Makefile edits, without forcing full redeploy on push
+                    if [ "$EVENT_NAME" = "pull_request" ]; then
+                      BUILD_ALL=1
+                      break
+                    fi
+                    ;;
+                esac
+              done
+
+              # Rebuild all packages when shared files changed; otherwise include only modified packages
+              if [ "$BUILD_ALL" -eq 1 ]; then
+                CANDIDATE_PKGS=("${ALL_PKGS[@]}")
+              else
+                for name in "${ALL_PKGS[@]}"; do
+                  for f in "${CHANGED_FILES[@]}"; do
+                    if [[ "$f" == "${PKG_PATH[$name]}/"* ]]; then
+                      CANDIDATE_PKGS+=("$name")
+                      break
+                    fi
+                  done
+                done
+              fi
             fi
           else
             CANDIDATE_PKGS=("${ALL_PKGS[@]}")
@@ -388,7 +460,7 @@ jobs:
             if [ "$EVENT_NAME" = "schedule" ]; then
               echo "::notice::All target packages are already up to date in GitHub Pages feed; skipping build and publish."
             else
-              echo "::notice::No non-Markdown package or build changes detected; skipping build and publish."
+              echo "::notice::No non-Markdown package or build changes detected; skipping build."
             fi
           else
             FINAL_PACKAGES="$(IFS=','; echo "${BUILD_PKGS[*]}")"
@@ -404,32 +476,126 @@ jobs:
           echo "openwrt_versions=${VERSIONS_JSON}" >> "$GITHUB_OUTPUT"
           echo "packages=${FINAL_PACKAGES}" >> "$GITHUB_OUTPUT"
           echo "targets=${TARGETS}" >> "$GITHUB_OUTPUT"
+          echo "sign_and_upload=${SIGN_AND_UPLOAD}" >> "$GITHUB_OUTPUT"
           echo "deploy_pages=${DEPLOY}" >> "$GITHUB_OUTPUT"
           echo "keep_versions=${KEEP_VERSIONS}" >> "$GITHUB_OUTPUT"
           echo "version_mode=${VERSION_MODE}" >> "$GITHUB_OUTPUT"
           echo "package_versions=${FINAL_PKG_VERSIONS}" >> "$GITHUB_OUTPUT"
           echo "should_build=${SHOULD_BUILD}" >> "$GITHUB_OUTPUT"
 
-  # Compile and sign selected packages across the resolved OpenWrt version/target matrix
+  # Compile and verify (plus sign & upload on trusted events) selected packages across the matrix
   build:
+    name: OpenWrt ${{ matrix.openwrt_version }} (${{ matrix.target }})
     needs: prepare-matrix
     if: needs.prepare-matrix.outputs.should_build == 'true'
-    uses: ./.github/workflows/build-packages.yml
-    with:
-      openwrt_versions: ${{ needs.prepare-matrix.outputs.openwrt_versions }}
-      targets: ${{ needs.prepare-matrix.outputs.targets }}
-      packages: ${{ needs.prepare-matrix.outputs.packages }}
-      version_mode: ${{ needs.prepare-matrix.outputs.version_mode }}
-      package_versions: ${{ needs.prepare-matrix.outputs.package_versions }}
-      sign_and_upload: true
-    secrets:
-      APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        openwrt_version: ${{ fromJson(needs.prepare-matrix.outputs.openwrt_versions) }}
+        target: ${{ fromJson(needs.prepare-matrix.outputs.targets) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install OpenWrt SDK host prerequisites
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gawk libncurses-dev zlib1g-dev zstd
+
+      - name: Build OpenWrt ${{ matrix.openwrt_version }} APK v3 packages
+        env:
+          OPENWRT_VERSION: ${{ matrix.openwrt_version }}
+          PACKAGES: ${{ needs.prepare-matrix.outputs.packages }}
+          VERSION_MODE: ${{ needs.prepare-matrix.outputs.version_mode }}
+          PACKAGE_VERSIONS: ${{ needs.prepare-matrix.outputs.package_versions }}
+          SIGN_AND_UPLOAD: ${{ needs.prepare-matrix.outputs.sign_and_upload }}
+          APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # Log shared aarch64_cortex-a53 architecture coverage for MediaTek targets
+          if [ "${{ matrix.target }}" = "mediatek/filogic" ] || [ "${{ matrix.target }}" = "mediatek/mt7622" ]; then
+            echo "Building OpenWrt ${{ matrix.openwrt_version }} packages using SDK target '${{ matrix.target }}' (architecture aarch64_cortex-a53; supports both mediatek/filogic and mediatek/mt7622)"
+          fi
+
+          # Assemble build-apk.sh arguments for this matrix target and OpenWrt version
+          build_args=(
+            --target "${{ matrix.target }}"
+            --package "${PACKAGES}"
+            --openwrt-version "${OPENWRT_VERSION}"
+            --version-mode "${VERSION_MODE}"
+            --no-cache
+          )
+          [ -n "$PACKAGE_VERSIONS" ] && build_args+=(--version "$PACKAGE_VERSIONS")
+
+          # Write ECDSA signing key with restricted permissions and export host apk binary when publishing
+          if [ "$SIGN_AND_UPLOAD" = "true" ]; then
+            mkdir -p keys
+            (
+              umask 077
+              printf '%s\n' "$APK_SIGNING_PRIVATE_KEY" | tr -d '\r' > keys/private-key.pem
+            )
+            test -s keys/private-key.pem
+            build_args+=(--export-apk-bin .build/apk-host)
+          fi
+
+          # Run native OpenWrt SDK build script to compile and index requested packages
+          chmod +x scripts/build-apk.sh
+          ./scripts/build-apk.sh "${build_args[@]}"
+
+          # Locate generated architecture output dir and verify packages.adb and SHA256SUMS
+          SERIES="$(printf '%s\n' "${OPENWRT_VERSION}" | awk -F. '{print $1 "." $2}')"
+          ARCH_DIR="$(find "dist/${SERIES}" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          test -n "$ARCH_DIR"
+          ls -lh "$ARCH_DIR"
+          test -f "${ARCH_DIR}/packages.adb"
+          test -f "${ARCH_DIR}/SHA256SUMS"
+          (cd "$ARCH_DIR" && sha256sum -c SHA256SUMS)
+
+          # Confirm an .apk artifact was produced for every explicitly requested package
+          if [ "$PACKAGES" != "all" ]; then
+            IFS=',' read -r -a REQ_PKGS <<< "$PACKAGES"
+            for pkg in "${REQ_PKGS[@]}"; do
+              [ -n "$pkg" ] || continue
+              test -n "$(find "$ARCH_DIR" -maxdepth 1 -type f -name "${pkg}-*.apk" -print -quit)" \
+                || { echo "::error::Expected ${pkg}-*.apk not found in ${ARCH_DIR}"; exit 1; }
+            done
+          fi
+
+          # Verify public signing key and exported host apk binary exist for downstream publishing
+          if [ "$SIGN_AND_UPLOAD" = "true" ]; then
+            test -f "${ARCH_DIR}/public-key.pem"
+            test -x .build/apk-host
+          fi
+
+          # Export OpenWrt series and target slug for subsequent artifact upload steps
+          TARGET_SLUG="$(printf '%s' "${{ matrix.target }}" | tr '/' '-')"
+          echo "SERIES=${SERIES}" >> "$GITHUB_ENV"
+          echo "ARTIFACT_TARGET=${TARGET_SLUG}" >> "$GITHUB_ENV"
+
+      - name: Upload target APK artifact
+        if: needs.prepare-matrix.outputs.sign_and_upload == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: apk-${{ env.SERIES }}-${{ env.ARTIFACT_TARGET }}
+          path: dist/${{ env.SERIES }}/**
+          if-no-files-found: error
+
+      - name: Upload static host apk v3 binary
+        if: needs.prepare-matrix.outputs.sign_and_upload == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: apk-host-${{ env.SERIES }}-${{ env.ARTIFACT_TARGET }}
+          path: .build/apk-host
+          if-no-files-found: error
 
   # Merge built APKs with live feed versions, prune old releases, re-sign packages.adb, and stage Pages site
   publish:
+    name: Assemble & Stage Pages Feed
     needs: [prepare-matrix, build]
     if: needs.prepare-matrix.outputs.should_build == 'true' && needs.prepare-matrix.outputs.deploy_pages == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -486,9 +652,13 @@ jobs:
 
   # Deploy the staged APK v3 repository and HTML indexes to GitHub Pages
   deploy:
+    name: Deploy to GitHub Pages
     needs: [prepare-matrix, publish]
     if: needs.prepare-matrix.outputs.should_build == 'true' && needs.prepare-matrix.outputs.deploy_pages == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

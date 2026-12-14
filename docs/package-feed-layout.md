@@ -29,9 +29,7 @@ Detailed description of the repository layout and the purpose of each file and d
 │   ├── build-apk.sh               # Build .apk + packages.adb via native OpenWrt SDK
 │   └── publish-feed.sh            # Stage APKs, merge/prune prior versions, sign packages.adb & render HTML indexes
 ├── .github/workflows/
-│   ├── build-packages.yml         # Reusable native OpenWrt SDK build, sign & verify workflow
-│   ├── ci.yml                     # PR/push syntax, lint, hygiene & changed-package compile checks
-│   └── publish-feed.yml           # Incremental multi-package build, signing & GitHub Pages feed deploy
+│   └── publish-feed.yml           # Unified CI lint, SDK build, signing & GitHub Pages feed deploy workflow
 ├── Makefile                       # Convenience wrapper targets
 └── LICENSE                        # GPL-2.0-only (packaging definitions & scripts)
 ```

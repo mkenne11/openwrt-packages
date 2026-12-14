@@ -37,7 +37,7 @@ Usage:
 Options:
   -t, --target <target/subtarget>  mediatek/filogic (default) or mediatek/mt7622
   -p, --package <name|all>         Comma-separated package(s) or 'all' (default: all)
-  -o, --openwrt-version <ver>      OpenWrt release version (default: first OPENWRT_VERSIONS in ci.yml)
+  -o, --openwrt-version <ver>      OpenWrt release version (default: first OPENWRT_VERSIONS in publish-feed.yml)
       --version-mode <mode>        Default version mode: 'latest' (default) or 'pinned'
   -v, --version <pkg=ver,...>      Per-package version override (repeatable; value may be 'latest', 'pinned', or explicit version)
       --export-apk-bin <path>      Export the SDK's static host `apk` v3 binary to <path>
@@ -60,13 +60,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Read the primary OpenWrt release version from .github/workflows/ci.yml.
+# Read the primary OpenWrt release version from .github/workflows/publish-feed.yml.
 default_openwrt_version() {
-	local ci_file="${REPO_ROOT}/.github/workflows/ci.yml" ver=""
-	if [ -f "$ci_file" ]; then
-		ver="$(grep -E '^[[:space:]]*OPENWRT_VERSIONS:' "$ci_file" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 || true)"
+	local wf_file="${REPO_ROOT}/.github/workflows/publish-feed.yml" ver=""
+	if [ -f "$wf_file" ]; then
+		ver="$(grep -E '^[[:space:]]*OPENWRT_VERSIONS:' "$wf_file" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1 || true)"
 	fi
-	[ -n "$ver" ] || die "Could not determine OPENWRT_VERSIONS from .github/workflows/ci.yml (pass --openwrt-version)"
+	[ -n "$ver" ] || die "Could not determine OPENWRT_VERSIONS from .github/workflows/publish-feed.yml (pass --openwrt-version)"
 	printf '%s\n' "$ver"
 }
 
