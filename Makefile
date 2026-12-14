@@ -1,7 +1,7 @@
 # Default build configuration (override via make VAR=value)
 TARGET ?= mediatek/filogic
 PACKAGE ?= all
-OPENWRT_VERSION ?= $(shell grep -E '^[[:space:]]*OPENWRT_VERSIONS:' .github/workflows/publish-feed.yml | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
+OPENWRT_VERSION ?= $(shell grep -E '^[[:space:]]*OPENWRT_VERSIONS:' .github/workflows/build-publish-packages.yml | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
 VERSION_MODE ?= latest
 PACKAGE_VERSIONS ?=
 IPV4 ?=

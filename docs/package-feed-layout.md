@@ -27,9 +27,10 @@ Detailed description of the repository layout and the purpose of each file and d
 │   └── public-key.pem             # ECDSA P-384 public key for verifying signed APK v3 packages
 ├── scripts/
 │   ├── build-apk.sh               # Build .apk + packages.adb via native OpenWrt SDK
+│   ├── prepare-matrix.sh          # Resolve OpenWrt versions, targets, changed packages & release tags for CI
 │   └── publish-feed.sh            # Stage APKs, merge/prune prior versions, sign packages.adb & render HTML indexes
 ├── .github/workflows/
-│   └── publish-feed.yml           # Unified CI lint, SDK build, signing & GitHub Pages feed deploy workflow
+│   └── build-publish-packages.yml # Unified CI lint, SDK build, signing & GitHub Pages feed deploy workflow
 ├── Makefile                       # Convenience wrapper targets
 └── LICENSE                        # GPL-2.0-only (packaging definitions & scripts)
 ```
