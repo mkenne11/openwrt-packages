@@ -72,7 +72,7 @@ check:
 	@test -z "$(BASH_SCRIPTS)" || bash -n $(BASH_SCRIPTS)
 	@test -z "$(INIT_SCRIPTS) $(UCI_DEFAULTS)" || sh -n $(INIT_SCRIPTS) $(UCI_DEFAULTS)
 	@if command -v shellcheck >/dev/null 2>&1; then \
-		test -z "$(BASH_SCRIPTS)" || shellcheck $(BASH_SCRIPTS); \
+		test -z "$(BASH_SCRIPTS)" || shellcheck -x $(BASH_SCRIPTS); \
 		test -z "$(UCI_DEFAULTS)" || shellcheck -s sh $(UCI_DEFAULTS); \
 		test -z "$(INIT_SCRIPTS)" || shellcheck -s sh -e SC2034,SC3043,SC2154 $(INIT_SCRIPTS); \
 	fi

@@ -3,31 +3,36 @@
 # and target versions for the build-publish-packages GitHub Actions workflow.
 set -euo pipefail
 
-# Read workflow/event environment variables with safe defaults for local runs
-OPENWRT_VERSIONS="${OPENWRT_VERSIONS:-}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+CI_ANNOTATIONS=1
+
+# shellcheck source=scripts/common.sh
+source "${SCRIPT_DIR}/common.sh"
+
+# Workflow/event environment inputs
 EVENT_NAME="${EVENT_NAME:-}"
-GITHUB_REF_NAME="${GITHUB_REF_NAME:-}"
-PR_BASE_SHA="${PR_BASE_SHA:-}"
-PUSH_BEFORE_SHA="${PUSH_BEFORE_SHA:-}"
-PAGES_BASE_URL="${PAGES_BASE_URL:-}"
-INPUT_VERSIONS="${INPUT_VERSIONS:-}"
-INPUT_PACKAGES="${INPUT_PACKAGES:-}"
-INPUT_TARGETS="${INPUT_TARGETS:-}"
-INPUT_DEPLOY="${INPUT_DEPLOY:-}"
-INPUT_KEEP_VERSIONS="${INPUT_KEEP_VERSIONS:-}"
-INPUT_VERSION_MODE="${INPUT_VERSION_MODE:-}"
-INPUT_PACKAGE_VERSIONS="${INPUT_PACKAGE_VERSIONS:-}"
-GH_TOKEN="${GH_TOKEN:-}"
 GITHUB_OUTPUT="${GITHUB_OUTPUT:-}"
-TMP_DIR=""
+KEEP_VERSIONS="${INPUT_KEEP_VERSIONS:-5}"
+VERSION_MODE="${INPUT_VERSION_MODE:-latest}"
 
-cleanup() {
-	if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
-		rm -rf "$TMP_DIR"
-	fi
-}
-trap cleanup EXIT
+# Resolved matrix state populated across pipeline stages
+VERSIONS_ARRAY=()
+SERIES_ARRAY=()
+VERSIONS_JSON=""
+DEDUP_TARGETS=()
+ARCHS=()
+TARGETS_JSON=""
+ALL_PKGS=()
+CANDIDATE_PKGS=()
+BUILD_PKGS=()
+declare -A PKG_PATH=()
+declare -A PKG_BY_PATH=()
+declare -A OVERRIDES=()
+declare -A RESOLVED_VER=()
+declare -A SUMS_FILES=()
 
+# Write a key=value output to GITHUB_OUTPUT (or stdout for local runs).
 write_output() {
 	if [ -n "$GITHUB_OUTPUT" ]; then
 		printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"
@@ -36,336 +41,320 @@ write_output() {
 	fi
 }
 
-# Resolve default OpenWrt release versions from workflow env
-mapfile -t DEFAULT_VERSIONS < <(printf '%s\n' "${OPENWRT_VERSIONS}" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' || true)
-
-RAW_VERSIONS=()
-
-# Select OpenWrt versions from manual input, release branch name, or workflow defaults
-if [ -n "$INPUT_VERSIONS" ]; then
-	mapfile -t RAW_VERSIONS < <(printf '%s\n' "$INPUT_VERSIONS" | tr ',[]"' '\n' | awk 'NF')
-elif [[ "${GITHUB_REF_NAME}" == openwrt-* ]]; then
-	branch_ver="${GITHUB_REF_NAME#openwrt-}"
-	for v in "${DEFAULT_VERSIONS[@]}"; do
-		if [ "$v" = "$branch_ver" ] || [[ "$v" == "${branch_ver}."* ]]; then
-			RAW_VERSIONS+=("$v")
-		fi
+# Serialize positional arguments as a compact JSON string array.
+to_json_array() {
+	local out="[" item sep=""
+	for item in "$@"; do
+		out+="${sep}\"${item}\""
+		sep=","
 	done
-	[ "${#RAW_VERSIONS[@]}" -gt 0 ] || RAW_VERSIONS=("$branch_ver")
-else
-	RAW_VERSIONS=("${DEFAULT_VERSIONS[@]}")
-fi
+	printf '%s]\n' "$out"
+}
 
-# Abort if no OpenWrt release versions could be determined
-if [ "${#RAW_VERSIONS[@]}" -eq 0 ]; then
-	echo "::error::OPENWRT_VERSIONS must contain at least one OpenWrt version"
-	exit 1
-fi
+# Join positional arguments with commas.
+join_csv() {
+	local IFS=','
+	printf '%s\n' "$*"
+}
 
-# Validate each version, expand major.minor series to full release versions, and deduplicate
-VERSIONS_ARRAY=()
-SERIES_ARRAY=()
-for raw in "${RAW_VERSIONS[@]}"; do
-	if [[ "$raw" =~ ^([0-9]+\.[0-9]+)\.[0-9]+$ ]]; then
-		ver="$raw"
-		series="${BASH_REMATCH[1]}"
-	elif [[ "$raw" =~ ^([0-9]+\.[0-9]+)$ ]]; then
-		series="${BASH_REMATCH[1]}"
-		ver=""
-		for v in "${DEFAULT_VERSIONS[@]}"; do
-			if [[ "$v" == "${series}."* ]]; then
-				ver="$v"
-				break
+# Resolve, expand, validate, and deduplicate target OpenWrt release versions and series.
+resolve_openwrt_versions() {
+	local -a default_versions=() raw_versions=()
+	mapfile -t default_versions < <(printf '%s\n' "${OPENWRT_VERSIONS:-}" | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' || true)
+
+	# Choose candidate OpenWrt versions from manual input, release branch, or workflow defaults
+	local v raw ver series branch_ver
+	if [ -n "${INPUT_VERSIONS:-}" ]; then
+		mapfile -t raw_versions < <(printf '%s\n' "$INPUT_VERSIONS" | tr ',[]"' '\n' | awk 'NF')
+	elif [[ "${GITHUB_REF_NAME:-}" == openwrt-* ]]; then
+		branch_ver="${GITHUB_REF_NAME#openwrt-}"
+		for v in "${default_versions[@]}"; do
+			if [ "$v" = "$branch_ver" ] || [[ "$v" == "${branch_ver}."* ]]; then
+				raw_versions+=("$v")
 			fi
 		done
-		if [ -z "$ver" ]; then
-			echo "::error::OpenWrt series '${raw}' requires a full release version (e.g. ${raw}.6) for native SDK download"
-			exit 1
-		fi
+		[ "${#raw_versions[@]}" -gt 0 ] || raw_versions=("$branch_ver")
 	else
-		echo "::error::Invalid OpenWrt version '${raw}' (expected e.g. 25.12.6)"
-		exit 1
-	fi
-	[[ " ${VERSIONS_ARRAY[*]} " == *" ${ver} "* ]] || VERSIONS_ARRAY+=("$ver")
-	[[ " ${SERIES_ARRAY[*]} " == *" ${series} "* ]] || SERIES_ARRAY+=("$series")
-done
-
-# Serialize deduplicated OpenWrt release versions as a JSON array for matrix input
-VERSIONS_JSON="["
-for i in "${!VERSIONS_ARRAY[@]}"; do
-	[ "$i" -gt 0 ] && VERSIONS_JSON+=","
-	VERSIONS_JSON+="\"${VERSIONS_ARRAY[$i]}\""
-done
-VERSIONS_JSON+="]"
-echo "Resolved OpenWrt versions: ${VERSIONS_JSON} (series: ${SERIES_ARRAY[*]})"
-
-# Supported targets & shared package architectures:
-#   - mediatek/filogic -> aarch64_cortex-a53
-#   - mediatek/mt7622  -> aarch64_cortex-a53
-# Both targets share the aarch64_cortex-a53 package architecture, so CI builds
-# once per unique architecture (defaulting to mediatek/filogic) and deduplicates
-# any manually supplied targets that map to the same architecture.
-RAW_TARGETS="${INPUT_TARGETS:-[\"mediatek/filogic\"]}"
-DEDUP_TARGETS=()
-ARCHS=()
-declare -A SEEN_ARCH_TARGET=()
-
-# Parse requested targets and map each to its OpenWrt package architecture
-while IFS= read -r target; do
-	target="$(printf '%s' "$target" | tr -d '[:space:]')"
-	[ -n "$target" ] || continue
-	case "$target" in
-		mediatek/filogic|mediatek/mt7622) arch="aarch64_cortex-a53" ;;
-		*) arch="" ;;
-	esac
-
-	# Keep only the first target per architecture and skip duplicate-arch entries
-	if [ -n "$arch" ]; then
-		if [ -n "${SEEN_ARCH_TARGET[$arch]:-}" ]; then
-			echo "::notice::Skipping duplicate ${arch} target '${target}' (already covered by '${SEEN_ARCH_TARGET[$arch]}'; both mediatek/filogic and mediatek/mt7622 share ${arch})."
-			continue
-		fi
-		SEEN_ARCH_TARGET["$arch"]="$target"
-		ARCHS+=("$arch")
-		if [ "$arch" = "aarch64_cortex-a53" ]; then
-			echo "Selected SDK target '${target}' for architecture '${arch}' (supports both mediatek/filogic and mediatek/mt7622)."
-		else
-			echo "Selected SDK target '${target}' for architecture '${arch}'."
-		fi
-	fi
-	DEDUP_TARGETS+=("$target")
-done < <(printf '%s\n' "$RAW_TARGETS" | tr -d '[]"' | tr ',' '\n')
-
-[ "${#DEDUP_TARGETS[@]}" -gt 0 ] || { echo "::error::No valid OpenWrt targets resolved from '${RAW_TARGETS}'"; exit 1; }
-
-# Serialize deduplicated targets as a JSON array for the build matrix
-TARGETS="["
-for i in "${!DEDUP_TARGETS[@]}"; do
-	[ "$i" -gt 0 ] && TARGETS+=","
-	TARGETS+="\"${DEDUP_TARGETS[$i]}\""
-done
-TARGETS+="]"
-echo "Resolved deduplicated build targets: ${TARGETS} (architectures: ${ARCHS[*]:-unknown})"
-
-# Enforce unsigned compile-only mode on pull requests; sign & deploy on trusted events
-if [ "$EVENT_NAME" = "pull_request" ]; then
-	SIGN_AND_UPLOAD="false"
-	DEPLOY="false"
-else
-	SIGN_AND_UPLOAD="true"
-	DEPLOY="${INPUT_DEPLOY:-true}"
-fi
-KEEP_VERSIONS="${INPUT_KEEP_VERSIONS:-5}"
-VERSION_MODE="${INPUT_VERSION_MODE:-latest}"
-
-# Discover all feed packages and index by package name
-mapfile -t ALL_PKG_PATHS < <(make -s list-packages)
-declare -A PKG_PATH=()
-ALL_PKGS=()
-for p in "${ALL_PKG_PATHS[@]}"; do
-	[ -n "$p" ] || continue
-	name="$(basename "$p")"
-	PKG_PATH["$name"]="$p"
-	ALL_PKGS+=("$name")
-done
-[ "${#ALL_PKGS[@]}" -gt 0 ] || { echo "::error::No feed packages discovered"; exit 1; }
-
-# Determine candidate packages based on trigger event
-CANDIDATE_PKGS=()
-if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_PACKAGES" ] && [ "$INPUT_PACKAGES" != "all" ]; then
-	IFS=',' read -r -a CANDIDATE_PKGS <<< "$INPUT_PACKAGES"
-elif [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "push" ]; then
-	BASE_SHA=""
-	if [ "$EVENT_NAME" = "pull_request" ]; then
-		BASE_SHA="$PR_BASE_SHA"
-	elif [ -n "$PUSH_BEFORE_SHA" ] && [[ ! "$PUSH_BEFORE_SHA" =~ ^0+$ ]]; then
-		BASE_SHA="$PUSH_BEFORE_SHA"
+		raw_versions=("${default_versions[@]}")
 	fi
 
-	if [ -z "$BASE_SHA" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-		echo "Base commit unavailable; selecting all feed packages."
-		CANDIDATE_PKGS=("${ALL_PKGS[@]}")
-	else
-		mapfile -t RAW_CHANGED_FILES < <(git diff --name-only "${BASE_SHA}...HEAD")
-		CHANGED_FILES=()
-		for f in "${RAW_CHANGED_FILES[@]}"; do
-			case "$f" in
-				*.md) continue ;;
-				*) CHANGED_FILES+=("$f") ;;
-			esac
-		done
+	[ "${#raw_versions[@]}" -gt 0 ] || die "OPENWRT_VERSIONS must contain at least one OpenWrt version"
 
-		BUILD_ALL=0
-		for f in "${CHANGED_FILES[@]}"; do
-			case "$f" in
-				scripts/*|.github/workflows/*|keys/*)
-					BUILD_ALL=1
+	# Validate versions, expand major.minor series to full releases, and deduplicate
+	for raw in "${raw_versions[@]}"; do
+		if [[ "$raw" =~ ^([0-9]+\.[0-9]+)\.[0-9]+$ ]]; then
+			ver="$raw"
+			series="${BASH_REMATCH[1]}"
+		elif [[ "$raw" =~ ^([0-9]+\.[0-9]+)$ ]]; then
+			series="${BASH_REMATCH[1]}"
+			ver=""
+			for v in "${default_versions[@]}"; do
+				if [[ "$v" == "${series}."* ]]; then
+					ver="$v"
 					break
-					;;
-				Makefile)
-					# Compile-test all packages on PR Makefile edits, without forcing full redeploy on push
-					if [ "$EVENT_NAME" = "pull_request" ]; then
-						BUILD_ALL=1
-						break
-					fi
-					;;
-			esac
-		done
-
-		# Rebuild all packages when shared files changed; otherwise include only modified packages
-		if [ "$BUILD_ALL" -eq 1 ]; then
-			CANDIDATE_PKGS=("${ALL_PKGS[@]}")
-		else
-			for name in "${ALL_PKGS[@]}"; do
-				for f in "${CHANGED_FILES[@]}"; do
-					if [[ "$f" == "${PKG_PATH[$name]}/"* ]]; then
-						CANDIDATE_PKGS+=("$name")
-						break
-					fi
-				done
+				fi
 			done
+			[ -n "$ver" ] || die "OpenWrt series '${raw}' requires a full release version (e.g. ${raw}.6) for native SDK download"
+		else
+			die "Invalid OpenWrt version '${raw}' (expected e.g. 25.12.6)"
 		fi
-	fi
-else
-	CANDIDATE_PKGS=("${ALL_PKGS[@]}")
-fi
-
-# Parse optional per-package version overrides (pkg=ver,...)
-declare -A OVERRIDES=()
-if [ -n "$INPUT_PACKAGE_VERSIONS" ]; then
-	IFS=',' read -r -a OVR_ITEMS <<< "$INPUT_PACKAGE_VERSIONS"
-	for item in "${OVR_ITEMS[@]}"; do
-		[ -n "$item" ] || continue
-		OVERRIDES["${item%%=*}"]="${item#*=}"
+		[[ " ${VERSIONS_ARRAY[*]} " == *" ${ver} "* ]] || VERSIONS_ARRAY+=("$ver")
+		[[ " ${SERIES_ARRAY[*]} " == *" ${series} "* ]] || SERIES_ARRAY+=("$series")
 	done
-fi
 
-# Resolve target version for each candidate package from overrides, GitHub releases, or pinned Makefile
-declare -A RESOLVED_VER=()
-for pkg in "${CANDIDATE_PKGS[@]}"; do
-	[ -n "${PKG_PATH[$pkg]:-}" ] || { echo "::error::Unknown package '${pkg}'"; exit 1; }
-	mk="${PKG_PATH[$pkg]}/Makefile"
-	pinned_ver="$(sed -nE 's|^PKG_VERSION:=(.*)$|\1|p' "$mk" | head -n 1)"
-	ovr="${OVERRIDES[$pkg]:-}"
-	ovr="${ovr#v}"
+	VERSIONS_JSON="$(to_json_array "${VERSIONS_ARRAY[@]}")"
+	log "Resolved OpenWrt versions: ${VERSIONS_JSON} (series: ${SERIES_ARRAY[*]})"
+}
 
-	# Apply version precedence: explicit override > latest/unpinned GitHub release > pinned Makefile
-	if [ -n "$ovr" ] && [ "$ovr" != "latest" ] && [ "$ovr" != "pinned" ]; then
-		ver="$ovr"
-	elif [ "$ovr" = "latest" ] || [ "$pinned_ver" = "latest" ] || { [ -z "$ovr" ] && [ "$VERSION_MODE" = "latest" ]; }; then
-		repo="$(sed -nE \
-			-e 's|^[[:space:]]*PKG_SOURCE_URL:=.*(codeload\.)?github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+).*|\2|p' \
-			-e 's|^[[:space:]]*URL:=.*github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+).*|\1|p' \
-			"$mk" | head -n 1 || true)"
-		repo="${repo%.git}"
-		# Query GitHub API for the latest release tag when a GitHub repository URL is found
-		if [ -n "$repo" ]; then
-			curl_args=(
-				-fsSL --retry 3 --retry-delay 5
-				-H "Accept: application/vnd.github+json"
-			)
-			[ -n "$GH_TOKEN" ] && curl_args+=(-H "Authorization: Bearer ${GH_TOKEN}")
-			tag="$(curl "${curl_args[@]}" "https://api.github.com/repos/${repo}/releases/latest" \
-				| sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
-			[ -n "$tag" ] || { echo "::error::Failed to resolve latest release tag for ${pkg} (github.com/${repo})"; exit 1; }
-			ver="${tag#v}"
-		# Fail if an unpinned PKG_VERSION:=latest package lacks a GitHub URL; otherwise fall back to pinned
-		elif [ "$pinned_ver" = "latest" ]; then
-			echo "::error::Package '${pkg}' uses PKG_VERSION:=latest but has no GitHub release URL in ${mk}"
-			exit 1
-		else
-			ver="$pinned_ver"
-		fi
-	else
-		ver="$pinned_ver"
-	fi
-	RESOLVED_VER["$pkg"]="$ver"
-	echo "Resolved ${pkg} version: ${ver}"
-done
+# Parse requested targets and deduplicate targets sharing the same OpenWrt package architecture.
+resolve_targets() {
+	local raw_targets="${INPUT_TARGETS:-[\"mediatek/filogic\"]}"
+	local target arch
+	local -A seen_arch_target=()
 
-# On scheduled runs, keep only packages missing from the live GitHub Pages feed
-BUILD_PKGS=("${CANDIDATE_PKGS[@]}")
-if [ "$EVENT_NAME" = "schedule" ]; then
-	BASE_URL="${PAGES_BASE_URL%/}"
-	if [ -z "$BASE_URL" ]; then
-		echo "::warning::GitHub Pages base URL is empty; proceeding with scheduled build"
-	else
-		# Download live SHA256SUMS manifests from GitHub Pages for each series and architecture
-		if [ "${#ARCHS[@]}" -gt 0 ]; then
-			TMP_DIR="$(mktemp -d)"
-			declare -A SUMS_FILES=()
-			INDEX_MISSING=0
-			for series in "${SERIES_ARRAY[@]}"; do
-				for arch in "${ARCHS[@]}"; do
-					sums_path="${TMP_DIR}/${series}-${arch}.SHA256SUMS"
-					http_code="$(curl -sSL -w '%{http_code}' -o "$sums_path" "${BASE_URL}/${series}/${arch}/SHA256SUMS" || printf '000')"
-					if [ "$http_code" != "200" ] || [ ! -s "$sums_path" ]; then
-						echo "No existing feed index at ${BASE_URL}/${series}/${arch}/SHA256SUMS (HTTP ${http_code}); full build required."
-						INDEX_MISSING=1
-						break 2
-					fi
-					SUMS_FILES["${series}/${arch}"]="$sums_path"
-				done
-			done
+	# Parse requested targets and keep only the first target per shared architecture
+	while IFS= read -r target; do
+		target="$(printf '%s' "$target" | tr -d '[:space:]')"
+		[ -n "$target" ] || continue
+		arch="$(target_to_arch "$target" || true)"
 
-			# Compare each candidate <pkg>-<ver>-r1.apk against the live feed and queue missing ones
-			if [ "$INDEX_MISSING" -eq 0 ]; then
-				BUILD_PKGS=()
-				for pkg in "${CANDIDATE_PKGS[@]}"; do
-					apk_name="${pkg}-${RESOLVED_VER[$pkg]}-r1.apk"
-					missing=0
-					for series in "${SERIES_ARRAY[@]}"; do
-						for arch in "${ARCHS[@]}"; do
-							sums_path="${SUMS_FILES[${series}/${arch}]}"
-							feed_url="${BASE_URL}/${series}/${arch}"
-							if ! awk -v f="$apk_name" '{ name=$2; sub(/^\*/, "", name); sub(/^\.\//, "", name); if (name == f) found=1 } END { exit !found }' "$sums_path" \
-								|| ! curl -fsSLI "${feed_url}/${apk_name}" >/dev/null 2>&1; then
-								echo "Missing in feed: ${feed_url}/${apk_name}; scheduling build for ${pkg}."
-								missing=1
-								break 2
-							fi
-						done
-					done
-					# Add package to build queue if missing from any live feed index, else log as current
-					if [ "$missing" -eq 1 ]; then
-						BUILD_PKGS+=("$pkg")
-					else
-						echo "Already published: ${apk_name}"
-					fi
-				done
+		if [ -n "$arch" ]; then
+			if [ -n "${seen_arch_target[$arch]:-}" ]; then
+				printf '::notice::Skipping duplicate %s target '\''%s'\'' (already covered by '\''%s'\'').\n' \
+					"$arch" "$target" "${seen_arch_target[$arch]}"
+				continue
 			fi
+			seen_arch_target["$arch"]="$target"
+			ARCHS+=("$arch")
+			log "Selected SDK target '${target}' for architecture '${arch}'."
 		fi
-	fi
-fi
+		DEDUP_TARGETS+=("$target")
+	done < <(printf '%s\n' "$raw_targets" | tr -d '[]"' | tr ',' '\n')
 
-# Finalize build package list and export resolved matrix outputs (skipping build if up to date)
-SHOULD_BUILD="true"
-FINAL_PACKAGES=""
-FINAL_PKG_VERSIONS=""
-if [ "${#BUILD_PKGS[@]}" -eq 0 ]; then
-	SHOULD_BUILD="false"
-	if [ "$EVENT_NAME" = "schedule" ]; then
-		echo "::notice::All target packages are already up to date in GitHub Pages feed; skipping build and publish."
-	else
-		echo "::notice::No non-Markdown package or build changes detected; skipping build."
-	fi
-else
-	FINAL_PACKAGES="$(IFS=','; echo "${BUILD_PKGS[*]}")"
-	VER_PAIRS=()
-	for pkg in "${BUILD_PKGS[@]}"; do
-		VER_PAIRS+=("${pkg}=${RESOLVED_VER[$pkg]}")
+	[ "${#DEDUP_TARGETS[@]}" -gt 0 ] || die "No valid OpenWrt targets resolved from '${raw_targets}'"
+
+	# Serialize deduplicated targets as a JSON array for the CI matrix
+	TARGETS_JSON="$(to_json_array "${DEDUP_TARGETS[@]}")"
+	log "Resolved deduplicated build targets: ${TARGETS_JSON} (architectures: ${ARCHS[*]:-unknown})"
+}
+
+# Discover all feed packages and build bidirectional name <-> path indexes.
+discover_feed_packages() {
+	local -a all_paths=()
+	local p name
+	# Populate package name <-> relative path lookup maps
+	mapfile -t all_paths < <(discover_packages "$REPO_ROOT")
+	for p in "${all_paths[@]}"; do
+		[ -n "$p" ] || continue
+		name="$(basename "$p")"
+		PKG_PATH["$name"]="$p"
+		PKG_BY_PATH["$p"]="$name"
+		ALL_PKGS+=("$name")
 	done
-	FINAL_PKG_VERSIONS="$(IFS=','; echo "${VER_PAIRS[*]}")"
-	echo "Packages to build: ${FINAL_PACKAGES} (${FINAL_PKG_VERSIONS})"
-fi
+	[ "${#ALL_PKGS[@]}" -gt 0 ] || die "No feed packages discovered"
+}
 
-# Export resolved matrix configuration and build flags to job outputs
-write_output "openwrt_versions" "${VERSIONS_JSON}"
-write_output "packages" "${FINAL_PACKAGES}"
-write_output "targets" "${TARGETS}"
-write_output "sign_and_upload" "${SIGN_AND_UPLOAD}"
-write_output "deploy_pages" "${DEPLOY}"
-write_output "keep_versions" "${KEEP_VERSIONS}"
-write_output "version_mode" "${VERSION_MODE}"
-write_output "package_versions" "${FINAL_PKG_VERSIONS}"
-write_output "should_build" "${SHOULD_BUILD}"
+# Select candidate packages based on trigger event and non-Markdown git diff.
+select_candidate_packages() {
+	# Honor explicit package list on manual workflow_dispatch runs
+	if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "${INPUT_PACKAGES:-}" ] && [ "$INPUT_PACKAGES" != "all" ]; then
+		local -a requested=()
+		local req
+		IFS=',' read -r -a requested <<< "$INPUT_PACKAGES"
+		for req in "${requested[@]}"; do
+			if [ -n "$req" ]; then
+				CANDIDATE_PKGS+=("$req")
+			fi
+		done
+		return 0
+	fi
+
+	# Select all packages for scheduled or other non-diff events
+	if [ "$EVENT_NAME" != "pull_request" ] && [ "$EVENT_NAME" != "push" ]; then
+		CANDIDATE_PKGS=("${ALL_PKGS[@]}")
+		return 0
+	fi
+
+	# Determine base commit SHA for pull_request or push diff
+	local base_sha=""
+	if [ "$EVENT_NAME" = "pull_request" ]; then
+		base_sha="${PR_BASE_SHA:-}"
+	elif [ -n "${PUSH_BEFORE_SHA:-}" ] && [[ ! "$PUSH_BEFORE_SHA" =~ ^0+$ ]]; then
+		base_sha="$PUSH_BEFORE_SHA"
+	fi
+
+	# Fall back to building all packages if base commit is unavailable
+	if [ -z "$base_sha" ] || ! git -C "$REPO_ROOT" cat-file -e "${base_sha}^{commit}" 2>/dev/null; then
+		log "Base commit unavailable; selecting all feed packages."
+		CANDIDATE_PKGS=("${ALL_PKGS[@]}")
+		return 0
+	fi
+
+	# List non-Markdown files changed since base_sha
+	local -a changed_files=()
+	mapfile -t changed_files < <(git -C "$REPO_ROOT" diff --name-only "${base_sha}...HEAD" -- ':!*.md')
+
+	# Trigger full build on shared infra changes; otherwise mark only touched packages
+	local -A touched=()
+	local f rest pkg_dir name
+	for f in "${changed_files[@]}"; do
+		case "$f" in
+			scripts/*|.github/workflows/*|keys/*)
+				CANDIDATE_PKGS=("${ALL_PKGS[@]}")
+				return 0
+				;;
+			Makefile)
+				# Compile-test all packages on PR Makefile edits without forcing full redeploy on push
+				if [ "$EVENT_NAME" = "pull_request" ]; then
+					CANDIDATE_PKGS=("${ALL_PKGS[@]}")
+					return 0
+				fi
+				;;
+			*/*/*)
+				rest="${f#*/}"
+				pkg_dir="${f%%/*}/${rest%%/*}"
+				if [ -n "${PKG_BY_PATH[$pkg_dir]:-}" ]; then
+					touched["${PKG_BY_PATH[$pkg_dir]}"]=1
+				fi
+				;;
+		esac
+	done
+
+	# Collect touched packages in deterministic sorted order
+	for name in "${ALL_PKGS[@]}"; do
+		if [ -n "${touched[$name]:-}" ]; then
+			CANDIDATE_PKGS+=("$name")
+		fi
+	done
+}
+
+# Resolve target version for each candidate package from overrides, GitHub releases, or pinned Makefile.
+resolve_package_versions() {
+	if [ -n "${INPUT_PACKAGE_VERSIONS:-}" ]; then
+		parse_version_overrides "$INPUT_PACKAGE_VERSIONS" OVERRIDES
+	fi
+
+	# Validate each candidate package and resolve its target version
+	local pkg mk ver
+	for pkg in "${CANDIDATE_PKGS[@]}"; do
+		[ -n "${PKG_PATH[$pkg]:-}" ] || die "Unknown package '${pkg}'"
+		mk="${REPO_ROOT}/${PKG_PATH[$pkg]}/Makefile"
+		ver="$(resolve_package_version "$pkg" "$mk" "$VERSION_MODE" "${OVERRIDES[$pkg]:-}")"
+		RESOLVED_VER["$pkg"]="$ver"
+		log "Resolved ${pkg} version: ${ver}"
+	done
+}
+
+# Check whether apk_name is listed in every live SHA256SUMS manifest and reachable via HTTP HEAD.
+is_apk_published() {
+	local base_url="$1" apk_name="$2"
+	local series arch sums_path feed_url
+	# Verify apk_name appears in SHA256SUMS and responds to HTTP HEAD for every series/arch
+	for series in "${SERIES_ARRAY[@]}"; do
+		for arch in "${ARCHS[@]}"; do
+			sums_path="${SUMS_FILES[${series}/${arch}]}"
+			feed_url="${base_url}/${series}/${arch}"
+			if ! awk -v f="$apk_name" '{ name=$2; sub(/^\*/, "", name); sub(/^\.\//, "", name); if (name == f) found=1 } END { exit !found }' "$sums_path" \
+				|| ! curl_fetch -I "${feed_url}/${apk_name}" >/dev/null 2>&1; then
+				log "Missing in feed: ${feed_url}/${apk_name}"
+				return 1
+			fi
+		done
+	done
+	return 0
+}
+
+# On scheduled runs, keep only packages missing from the live GitHub Pages feed.
+filter_scheduled_packages() {
+	BUILD_PKGS=("${CANDIDATE_PKGS[@]}")
+	[ "$EVENT_NAME" = "schedule" ] || return 0
+
+	# Normalize GitHub Pages base URL and skip filtering if unavailable
+	local base_url="${PAGES_BASE_URL:-}"
+	base_url="${base_url%/}"
+	if [ -z "$base_url" ]; then
+		printf '::warning::GitHub Pages base URL is empty; proceeding with scheduled build\n'
+		return 0
+	fi
+	[ "${#ARCHS[@]}" -gt 0 ] || return 0
+
+	# Download live SHA256SUMS manifests for all series/arch pairs (full build if any is missing)
+	init_tmp_dir
+	local series arch sums_path http_code
+	for series in "${SERIES_ARRAY[@]}"; do
+		for arch in "${ARCHS[@]}"; do
+			sums_path="${TMP_DIR}/${series}-${arch}.SHA256SUMS"
+			http_code="$(curl_http_code "${base_url}/${series}/${arch}/SHA256SUMS" "$sums_path")"
+			if [ "$http_code" != "200" ] || [ ! -s "$sums_path" ]; then
+				log "No existing feed index at ${base_url}/${series}/${arch}/SHA256SUMS (HTTP ${http_code}); full build required."
+				return 0
+			fi
+			SUMS_FILES["${series}/${arch}"]="$sums_path"
+		done
+	done
+
+	# Queue only candidate packages not yet published in the live feed
+	BUILD_PKGS=()
+	local pkg apk_name
+	for pkg in "${CANDIDATE_PKGS[@]}"; do
+		apk_name="${pkg}-${RESOLVED_VER[$pkg]}-r1.apk"
+		if is_apk_published "$base_url" "$apk_name"; then
+			log "Already published: ${apk_name}"
+		else
+			log "Scheduling build for ${pkg}."
+			BUILD_PKGS+=("$pkg")
+		fi
+	done
+}
+
+# Export resolved build matrix configuration and flags to job outputs.
+emit_outputs() {
+	# Disable signing and Pages deployment on untrusted pull_request runs
+	local sign_and_upload="true" deploy="${INPUT_DEPLOY:-true}"
+	if [ "$EVENT_NAME" = "pull_request" ]; then
+		sign_and_upload="false"
+		deploy="false"
+	fi
+
+	# Build CSV package/version outputs or skip the build if no packages are queued
+	local should_build="true" final_packages="" final_pkg_versions="" pkg
+	if [ "${#BUILD_PKGS[@]}" -eq 0 ]; then
+		should_build="false"
+		if [ "$EVENT_NAME" = "schedule" ]; then
+			printf '::notice::All target packages are already up to date in GitHub Pages feed; skipping build and publish.\n'
+		else
+			printf '::notice::No non-Markdown package or build changes detected; skipping build.\n'
+		fi
+	else
+		final_packages="$(join_csv "${BUILD_PKGS[@]}")"
+		local -a ver_pairs=()
+		for pkg in "${BUILD_PKGS[@]}"; do
+			ver_pairs+=("${pkg}=${RESOLVED_VER[$pkg]}")
+		done
+		final_pkg_versions="$(join_csv "${ver_pairs[@]}")"
+		log "Packages to build: ${final_packages} (${final_pkg_versions})"
+	fi
+
+	# Emit all resolved matrix parameters to GITHUB_OUTPUT
+	write_output "openwrt_versions" "$VERSIONS_JSON"
+	write_output "packages" "$final_packages"
+	write_output "targets" "$TARGETS_JSON"
+	write_output "sign_and_upload" "$sign_and_upload"
+	write_output "deploy_pages" "$deploy"
+	write_output "keep_versions" "$KEEP_VERSIONS"
+	write_output "version_mode" "$VERSION_MODE"
+	write_output "package_versions" "$final_pkg_versions"
+	write_output "should_build" "$should_build"
+}
+
+main() {
+	resolve_openwrt_versions
+	resolve_targets
+	discover_feed_packages
+	select_candidate_packages
+	resolve_package_versions
+	filter_scheduled_packages
+	emit_outputs
+}
+
+main "$@"
