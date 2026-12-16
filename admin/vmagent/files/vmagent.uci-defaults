@@ -1,0 +1,22 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+if [ ! -f /etc/config/vmagent ] && [ -f /usr/share/vmagent/vmagent.config.default ]; then
+	mkdir -p /etc/config
+	cp /usr/share/vmagent/vmagent.config.default /etc/config/vmagent
+	chmod 0600 /etc/config/vmagent
+fi
+
+mkdir -p /etc/vmagent
+if [ ! -f /etc/vmagent/scrape.yml ] && [ -f /usr/share/vmagent/scrape.yml.default ]; then
+	cp /usr/share/vmagent/scrape.yml.default /etc/vmagent/scrape.yml
+fi
+
+chgrp vmagent /etc/vmagent 2>/dev/null || true
+chmod 0750 /etc/vmagent
+if [ -f /etc/vmagent/scrape.yml ]; then
+	chgrp vmagent /etc/vmagent/scrape.yml 2>/dev/null || true
+	chmod 0640 /etc/vmagent/scrape.yml
+fi
+
+exit 0

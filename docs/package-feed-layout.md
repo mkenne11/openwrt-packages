@@ -4,6 +4,15 @@ Detailed description of the repository layout and the purpose of each file and d
 
 ```text
 .
+├── admin/
+│   └── vmagent/
+│       ├── Makefile                 # OpenWrt 25.12+ Go package definition (unpinned latest upstream release)
+│       ├── README.md                # Package-specific usage, queue storage & UCI documentation
+│       └── files/
+│           ├── scrape.yml           # Default Prometheus scrape config template (/usr/share/vmagent/scrape.yml.default)
+│           ├── vmagent.config       # Default UCI config template (/usr/share/vmagent/vmagent.config.default)
+│           ├── vmagent.init         # OpenWrt procd service script (/etc/init.d/vmagent)
+│           └── vmagent.uci-defaults # Seeds /etc/config/vmagent & scrape.yml on install if absent (/etc/uci-defaults/99-vmagent)
 ├── net/
 │   ├── caddy/
 │   │   ├── Makefile               # OpenWrt 25.12+ Go package definition (unpinned latest upstream release)

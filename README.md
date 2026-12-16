@@ -21,6 +21,7 @@ The package repository URL is https://mkenne11.github.io/openwrt-packages/ and i
 | :--- | :--- | :--- | :--- |
 | `caddy` | `net` | Fast, extensible HTTP/1.1, HTTP/2 & HTTP/3 web server and reverse proxy with automatic HTTPS, UCI & `procd` integration | [net/caddy/README.md](net/caddy/README.md) |
 | `ctrld` | `net` | Control D multi-protocol DNS forwarding proxy (DoH/DoT/DoQ/DoH3) with UCI & `procd` integration | [net/ctrld/README.md](net/ctrld/README.md) |
+| `vmagent` | `admin` | VictoriaMetrics lightweight metrics collector and remote-write agent with UCI & `procd` integration | [admin/vmagent/README.md](admin/vmagent/README.md) |
 
 ---
 
@@ -49,9 +50,11 @@ apk update
 apk add ctrld
 # or:
 apk add caddy
+# or:
+apk add vmagent
 ```
 
-All network services in this feed install **disabled by default** (`option enabled '0'` in `/etc/config/<package>`). See [net/caddy/README.md](net/caddy/README.md) or [net/ctrld/README.md](net/ctrld/README.md) to configure and enable each service.
+All network services in this feed install **disabled by default** (`option enabled '0'` in `/etc/config/<package>`). See [admin/vmagent/README.md](admin/vmagent/README.md), [net/caddy/README.md](net/caddy/README.md), or [net/ctrld/README.md](net/ctrld/README.md) to configure and enable each service.
 
 ### Supported Targets & Architecture (CI Matrix)
 

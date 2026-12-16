@@ -1,0 +1,162 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+
+# procd service metadata and binary path
+USE_PROCD=1
+START=95
+STOP=10
+
+PROG=/usr/sbin/vmagent
+
+EXTRA_COMMANDS="validate hotreload"
+EXTRA_HELP="	validate	Validate configured promscrape YAML config using vmagent -dryRun
+	hotreload	Send SIGHUP to running vmagent to hot-reload scrape/relabel configs"
+
+# Validate and load UCI options for a vmagent config section with defaults.
+validate_vmagent_section() {
+	uci_load_validate 'vmagent' 'vmagent' "$1" "$2" \
+		'enabled:bool:0' \
+		'user:string:vmagent' \
+		'http_listen_addr:string:127.0.0.1:8429' \
+		'promscrape_config:string:/etc/vmagent/scrape.yml' \
+		'promscrape_config_check_interval:string' \
+		'remote_write_url:list(string)' \
+		'tmp_data_path:string:/tmp/vmagent-remotewrite-data' \
+		'max_disk_usage_per_url:string' \
+		'disable_on_disk_queue:bool:0' \
+		'memory_allowed_percent:string' \
+		'extra_args:string'
+}
+
+# Callback to verify at least one non-empty remote_write_url list entry is set.
+check_remote_write_url() {
+	[ -n "$1" ] && has_remote_write_url=1
+}
+
+# Callback to append each configured remote_write_url entry as a CLI flag.
+append_remote_write_url() {
+	[ -n "$1" ] || return 0
+	procd_append_param command "-remoteWrite.url=$1"
+}
+
+# Prepare runtime paths, assemble CLI flags, and register the procd instance.
+start_vmagent_instance() {
+	local has_remote_write_url=0
+
+	[ "$2" = 0 ] || {
+		logger -t vmagent -p daemon.err "UCI validation failed for vmagent section '$1'"
+		return 1
+	}
+
+	[ "$enabled" = 1 ] || return 0
+
+	# Verify at least one remoteWrite.url is configured via UCI list or extra_args
+	config_list_foreach "$1" 'remote_write_url' check_remote_write_url
+	case " ${extra_args} " in
+		*' -remoteWrite.url'*|*' --remoteWrite.url'*) has_remote_write_url=1 ;;
+	esac
+	if [ "$has_remote_write_url" -ne 1 ]; then
+		logger -t vmagent -p daemon.err "At least one remote_write_url must be configured in /etc/config/vmagent"
+		return 1
+	fi
+
+	# Seed default scrape.yml if absent when using the default path
+	if [ "$promscrape_config" = '/etc/vmagent/scrape.yml' ] && [ ! -f "$promscrape_config" ] \
+		&& [ -f /usr/share/vmagent/scrape.yml.default ]; then
+		mkdir -p /etc/vmagent
+		cp /usr/share/vmagent/scrape.yml.default "$promscrape_config"
+		if [ -n "$user" ] && [ "$user" != 'root' ]; then
+			chgrp "$user" /etc/vmagent "$promscrape_config" 2>/dev/null || true
+		fi
+		chmod 0750 /etc/vmagent
+		chmod 0640 "$promscrape_config"
+	fi
+
+	# Verify configured promscrape_config exists when specified
+	if [ -n "$promscrape_config" ] && [ ! -f "$promscrape_config" ]; then
+		logger -t vmagent -p daemon.err "Configured promscrape_config not found: $promscrape_config"
+		return 1
+	fi
+
+	# Verify configured service user exists in /etc/passwd when specified
+	if [ -n "$user" ] && ! grep -q "^${user}:" /etc/passwd; then
+		logger -t vmagent -p daemon.err "Configured service user does not exist: $user"
+		return 1
+	fi
+
+	# Prepare persistent queue data directory with appropriate ownership
+	if [ -n "$tmp_data_path" ]; then
+		mkdir -p "$tmp_data_path"
+		if [ -n "$user" ] && [ "$user" != 'root' ]; then
+			chown "${user}:${user}" "$tmp_data_path" 2>/dev/null || chown "$user" "$tmp_data_path"
+		fi
+		chmod 0700 "$tmp_data_path"
+	fi
+
+	# Open procd instance and build vmagent command-line flags
+	procd_open_instance 'vmagent'
+	procd_set_param command "$PROG"
+
+	[ -n "$http_listen_addr" ] && procd_append_param command "-httpListenAddr=$http_listen_addr"
+	[ -n "$promscrape_config" ] && procd_append_param command "-promscrape.config=$promscrape_config"
+	[ -n "$promscrape_config_check_interval" ] && procd_append_param command "-promscrape.configCheckInterval=$promscrape_config_check_interval"
+	config_list_foreach "$1" 'remote_write_url' append_remote_write_url
+	[ -n "$tmp_data_path" ] && procd_append_param command "-remoteWrite.tmpDataPath=$tmp_data_path"
+	[ -n "$max_disk_usage_per_url" ] && procd_append_param command "-remoteWrite.maxDiskUsagePerURL=$max_disk_usage_per_url"
+	[ "$disable_on_disk_queue" = 1 ] && procd_append_param command '-remoteWrite.disableOnDiskQueue'
+	[ -n "$memory_allowed_percent" ] && procd_append_param command "-memory.allowedPercent=$memory_allowed_percent"
+
+	if [ -n "$extra_args" ]; then
+		# Intentional word splitting for space-separated extra CLI flags
+		# shellcheck disable=SC2086
+		procd_append_param command $extra_args
+	fi
+
+	# Drop privileges to configured user and set procd supervision parameters
+	[ -n "$user" ] && procd_set_param user "$user"
+	procd_set_param respawn "${respawn_threshold:-3600}" "${respawn_timeout:-5}" "${respawn_retry:-5}"
+	procd_set_param limits nofile="65536 65536"
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_set_param term_timeout 15
+	[ -n "$promscrape_config" ] && [ -f "$promscrape_config" ] && procd_set_param file "$promscrape_config"
+	procd_close_instance
+}
+
+# Validate the configured scrape YAML file using `vmagent -dryRun`.
+validate_vmagent_config() {
+	[ "$2" = 0 ] || {
+		echo "UCI validation failed for vmagent section '$1'" >&2
+		return 1
+	}
+
+	if [ -z "$promscrape_config" ] || [ ! -f "$promscrape_config" ]; then
+		echo "Configured promscrape_config not found: ${promscrape_config:-<unset>}" >&2
+		return 1
+	fi
+
+	"$PROG" -dryRun "-promscrape.config=$promscrape_config"
+}
+
+# Extra init command: `/etc/init.d/vmagent validate`.
+validate() {
+	config_load 'vmagent'
+	validate_vmagent_section 'main' validate_vmagent_config
+}
+
+# Extra init command: `/etc/init.d/vmagent hotreload` (sends SIGHUP for zero-downtime config reload).
+hotreload() {
+	procd_send_signal 'vmagent' 'vmagent' HUP
+}
+
+# Load UCI configuration and start the main vmagent service section.
+start_service() {
+	config_load 'vmagent'
+	validate_vmagent_section 'main' start_vmagent_instance
+}
+
+# Reload vmagent automatically when /etc/config/vmagent changes and expose UCI validation.
+service_triggers() {
+	procd_add_reload_trigger 'vmagent'
+	procd_add_validation validate_vmagent_section
+}

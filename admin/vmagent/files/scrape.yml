@@ -1,0 +1,19 @@
+# Default vmagent Prometheus-compatible scrape configuration for OpenWrt.
+# Edit this file to add local or LAN scrape targets, then run:
+#   /etc/init.d/vmagent validate
+#   /etc/init.d/vmagent hotreload
+
+global:
+  scrape_interval: 30s
+  scrape_timeout: 10s
+
+scrape_configs:
+  # Self-monitoring metrics exposed by vmagent on its loopback HTTP endpoint
+  - job_name: 'vmagent'
+    static_configs:
+      - targets: ['127.0.0.1:8429']
+
+  # Example: scrape OpenWrt's prometheus-node-exporter-lua (install via `apk add prometheus-node-exporter-lua`)
+  # - job_name: 'openwrt-node'
+  #   static_configs:
+  #     - targets: ['127.0.0.1:9100']
