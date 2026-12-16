@@ -1,4 +1,4 @@
-# `vmagent` OpenWrt 25.12+ APK Package
+# `vmagent` OpenWrt APK Package
 
 > [!WARNING]
 > This is a personal OpenWRT package. It has only been tested on router target I use.

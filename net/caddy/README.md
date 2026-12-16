@@ -1,4 +1,4 @@
-# `caddy` OpenWrt 25.12+ APK Package
+# `caddy` OpenWrt APK Package
 
 > [!WARNING]
 > This is a personal OpenWRT package. It has only been tested on router target I use.

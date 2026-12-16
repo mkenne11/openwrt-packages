@@ -1,4 +1,4 @@
-# `ctrld` OpenWrt 25.12+ APK Package
+# `ctrld` OpenWrt APK Package
 
 > [!WARNING]
 > This is a personal OpenWRT package. It has only been tested on router target I use.
