@@ -37,13 +37,13 @@ echo "Detected architecture: $ARCH"
 
 # 2. Install the feed's ECDSA P-384 public signing key
 mkdir -p /etc/apk/keys
-uclient-fetch -qO /etc/apk/keys/custom-feed.pem \
+uclient-fetch -qO /etc/apk/keys/customfeeds.pem \
   "https://mkenne11.github.io/openwrt-packages/public-key.pem"
 
 # 3. Register the APK v3 repository index
 mkdir -p /etc/apk/repositories.d
 echo "https://mkenne11.github.io/openwrt-packages/25.12/${ARCH}/packages.adb" \
-  > /etc/apk/repositories.d/custom-feed.list
+  > /etc/apk/repositories.d/customfeeds.list
 
 # 4. Update package indexes and install desired package(s)
 apk update
