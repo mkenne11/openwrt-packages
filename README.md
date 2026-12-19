@@ -9,7 +9,7 @@ Custom OpenWrt package feed targeting **OpenWrt 25.12 and newer** (using Alpine'
 
 This repository works both as:
 1. A **hosted APK v3 binary repository** (published via GitHub Pages) that OpenWrt 25.12+ routers can add directly to `/etc/apk/repositories.d/`.
-2. A standard **OpenWrt source feed** (`<category>/<package>/Makefile`) that OpenWrt Buildroot and SDK users can add to `feeds.conf`.
+2. A standard **OpenWrt source feed** (`packages/<category>/<package>/Makefile`) that OpenWrt Buildroot and SDK users can add to `feeds.conf`.
 
 The package repository URL is https://mkenne11.github.io/openwrt-packages/ and is structured using the following hierachy:
 - OpenWrt version e.g. 25.12.x.
@@ -19,9 +19,9 @@ The package repository URL is https://mkenne11.github.io/openwrt-packages/ and i
 
 | Package | Category | Description | Documentation |
 | :--- | :--- | :--- | :--- |
-| `caddy` | `net` | Fast, extensible HTTP/1.1, HTTP/2 & HTTP/3 web server and reverse proxy with automatic HTTPS, UCI & `procd` integration | [net/caddy/README.md](net/caddy/README.md) |
-| `ctrld` | `net` | Control D multi-protocol DNS forwarding proxy (DoH/DoT/DoQ/DoH3) with UCI & `procd` integration | [net/ctrld/README.md](net/ctrld/README.md) |
-| `vmagent` | `admin` | VictoriaMetrics lightweight metrics collector and remote-write agent with UCI & `procd` integration | [admin/vmagent/README.md](admin/vmagent/README.md) |
+| `caddy` | `net` | Fast, extensible HTTP/1.1, HTTP/2 & HTTP/3 web server and reverse proxy with automatic HTTPS, UCI & `procd` integration | [packages/net/caddy/README.md](packages/net/caddy/README.md) |
+| `ctrld` | `net` | Control D multi-protocol DNS forwarding proxy (DoH/DoT/DoQ/DoH3) with UCI & `procd` integration | [packages/net/ctrld/README.md](packages/net/ctrld/README.md) |
+| `vmagent` | `admin` | VictoriaMetrics lightweight metrics collector and remote-write agent with UCI & `procd` integration | [packages/admin/vmagent/README.md](packages/admin/vmagent/README.md) |
 
 ---
 
@@ -54,7 +54,7 @@ apk add caddy
 apk add vmagent
 ```
 
-All network services in this feed install **disabled by default** (`option enabled '0'` in `/etc/config/<package>`). See [admin/vmagent/README.md](admin/vmagent/README.md), [net/caddy/README.md](net/caddy/README.md), or [net/ctrld/README.md](net/ctrld/README.md) to configure and enable each service.
+All network services in this feed install **disabled by default** (`option enabled '0'` in `/etc/config/<package>`). See [packages/admin/vmagent/README.md](packages/admin/vmagent/README.md), [packages/net/caddy/README.md](packages/net/caddy/README.md), or [packages/net/ctrld/README.md](packages/net/ctrld/README.md) to configure and enable each service.
 
 ### Supported Targets & Architecture (CI Matrix)
 

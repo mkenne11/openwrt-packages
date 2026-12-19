@@ -5,11 +5,11 @@
 > Use at your own risk.
 > 
 
-OpenWrt 25.12+ package definition for [Control D's `ctrld`](https://github.com/Control-D-Inc/ctrld) multi-protocol DNS forwarding proxy (`net/ctrld`).
+OpenWrt 25.12+ package definition for [Control D's `ctrld`](https://github.com/Control-D-Inc/ctrld) multi-protocol DNS forwarding proxy (`packages/net/ctrld`).
 
 This package compiles `ctrld` from upstream Go source using the official OpenWrt `golang-package.mk` framework and bundles native UCI configuration (`/etc/config/ctrld`) and a `procd` init script (`/etc/init.d/ctrld`).
 
-See the [repository README](../../README.md) for feed setup, building, and repository hosting instructions.
+See the [repository README](../../../README.md) for feed setup, building, and repository hosting instructions.
 
 ---
 
@@ -37,7 +37,7 @@ grep -E 'VmRSS|VmSize' /proc/$(pidof ctrld)/status
 
 ### From the Hosted APK v3 Feed (Recommended)
 
-After adding this feed's public key and repository URL (see the [root README](../../README.md)), install directly on your OpenWrt 25.12+ router:
+After adding this feed's public key and repository URL (see the [root README](../../../README.md)), install directly on your OpenWrt 25.12+ router:
 
 ```sh
 apk update

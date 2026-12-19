@@ -196,7 +196,7 @@ select_candidate_packages() {
 
 	# Trigger full build on shared infra changes; otherwise mark only touched packages
 	local -A touched=()
-	local f rest pkg_dir name
+	local f rest cat_dir pkg_dir name
 	for f in "${changed_files[@]}"; do
 		case "$f" in
 			scripts/*|.github/workflows/*|keys/*)
@@ -210,9 +210,11 @@ select_candidate_packages() {
 					return 0
 				fi
 				;;
-			*/*/*)
-				rest="${f#*/}"
-				pkg_dir="${f%%/*}/${rest%%/*}"
+			packages/*/*/*)
+				rest="${f#packages/}"
+				cat_dir="${rest%%/*}"
+				rest="${rest#*/}"
+				pkg_dir="packages/${cat_dir}/${rest%%/*}"
 				if [ -n "${PKG_BY_PATH[$pkg_dir]:-}" ]; then
 					touched["${PKG_BY_PATH[$pkg_dir]}"]=1
 				fi

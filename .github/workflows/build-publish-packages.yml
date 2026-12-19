@@ -7,10 +7,7 @@ on:
       - main
       - "openwrt-*"
     paths:
-      - "net/**"
-      - "utils/**"
-      - "admin/**"
-      - "libs/**"
+      - "packages/**"
       - "keys/**"
       - "scripts/**"
       - "Makefile"

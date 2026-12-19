@@ -65,13 +65,11 @@ target_to_arch() {
 	esac
 }
 
-# Discover all OpenWrt package directories (<category>/<package>) under repo_root.
+# Discover all OpenWrt package directories (packages/<category>/<package>) under repo_root.
 discover_packages() {
 	local repo_root="$1"
-	find "$repo_root" -mindepth 3 -maxdepth 3 -name Makefile \
-		-not -path "${repo_root}/.*/*" -not -path "${repo_root}/dist/*" \
-		-not -path "${repo_root}/public/*" -not -path "${repo_root}/scripts/*" \
-		-not -path "${repo_root}/keys/*" \
+	[ -d "${repo_root}/packages" ] || return 0
+	find "${repo_root}/packages" -mindepth 3 -maxdepth 3 -name Makefile \
 		-exec grep -lE 'call (BuildPackage|KernelPackage)' {} + \
 		| sed -e "s|^${repo_root}/||" -e 's|/Makefile$||' | sort
 }

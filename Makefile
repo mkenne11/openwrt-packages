@@ -7,9 +7,9 @@ PACKAGE_VERSIONS ?=
 IPV4 ?=
 
 # Shell scripts validated by `make check`
-BASH_SCRIPTS := $(sort $(wildcard scripts/*.sh */*/scripts/*.sh .agents/skills/privacy-secret-audit/scripts/audit-tracked.sh))
-INIT_SCRIPTS := $(sort $(wildcard */*/files/*.init))
-UCI_DEFAULTS := $(sort $(wildcard */*/files/*.uci-defaults))
+BASH_SCRIPTS := $(sort $(wildcard scripts/*.sh packages/*/*/scripts/*.sh .agents/skills/privacy-secret-audit/scripts/audit-tracked.sh))
+INIT_SCRIPTS := $(sort $(wildcard packages/*/*/files/*.init))
+UCI_DEFAULTS := $(sort $(wildcard packages/*/*/files/*.uci-defaults))
 
 .PHONY: help list-packages build update-version check clean
 
@@ -27,10 +27,9 @@ help:
 
 # Discover all OpenWrt package directories in this feed
 list-packages:
-	@find . -mindepth 3 -maxdepth 3 -name Makefile \
-		-not -path './.*/*' -not -path './dist/*' -not -path './public/*' \
+	@find packages -mindepth 3 -maxdepth 3 -name Makefile \
 		-exec grep -lE 'call (BuildPackage|KernelPackage)' {} + \
-		| sed -e 's|^\./||' -e 's|/Makefile$$||' | sort
+		| sed -e 's|/Makefile$$||' | sort
 
 # Build APK v3 packages using the native OpenWrt SDK
 build:
@@ -47,7 +46,7 @@ update-version:
 	@set -e; \
 	ver="$(or $(VERSION),$(CTRLD_VERSION))"; \
 	if [ "$(PACKAGE)" = "all" ]; then \
-		for s in */*/scripts/update-version.sh; do \
+		for s in packages/*/*/scripts/update-version.sh; do \
 			[ -f "$$s" ] || continue; \
 			if [ -n "$$ver" ]; then "$$s" "$$ver"; else "$$s"; fi; \
 		done; \
@@ -56,7 +55,7 @@ update-version:
 		for pkg in $(PACKAGE); do \
 			IFS="$$old_ifs"; \
 			matched=0; \
-			for s in */$$pkg/scripts/update-version.sh; do \
+			for s in packages/*/$$pkg/scripts/update-version.sh; do \
 				[ -f "$$s" ] || continue; \
 				if [ -n "$$ver" ]; then "$$s" "$$ver"; else "$$s"; fi; \
 				matched=1; \

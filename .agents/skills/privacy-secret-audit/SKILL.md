@@ -29,7 +29,7 @@ Scan all files tracked by Git (plus recent commit author metadata) for accidenta
      - Approved GitHub noreply email: `12181805+mkenne11@users.noreply.github.com`
      - Public signing key: `keys/public-key.pem` (public key, safe to commit)
      - Documentation examples: `192.168.1.1`, `0.0.0.0/0`, Control D public bootstrap IP `76.76.2.11`, `YOUR_RESOLVER_ID`
-   - Manually inspect any flagged lines in context (especially under `net/*/files/` or `docs/`) to confirm whether an IP, VLAN, hostname, username, or email is personal.
+   - Manually inspect any flagged lines in context (especially under `packages/*/*/files/` or `docs/`) to confirm whether an IP, VLAN, hostname, username, or email is personal.
 
 4. **Report clearly**:
    - Group results under **Secrets**, **Sensitive Network Details**, **Personal Details**, and **Git Commit Metadata**.

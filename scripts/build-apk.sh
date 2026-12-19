@@ -109,7 +109,7 @@ parse_args() {
 # Discover feed packages, validate requested names, and resolve target version per selected package.
 resolve_packages() {
 	mapfile -t ALL_PKG_PATHS < <(discover_packages "$REPO_ROOT")
-	[ "${#ALL_PKG_PATHS[@]}" -gt 0 ] || die "No OpenWrt packages found under ${REPO_ROOT}/<category>/<package>/Makefile"
+	[ "${#ALL_PKG_PATHS[@]}" -gt 0 ] || die "No OpenWrt packages found under ${REPO_ROOT}/packages/<category>/<package>/Makefile"
 
 	# Map each discovered package name to its relative feed path
 	local p req pkg mk pinned_ver resolved
@@ -260,7 +260,7 @@ configure_sdk() {
 	fi
 
 	# Install required Go toolchain packages and selected custom feed packages
-	mapfile -t go_pkgs < <(sed -nE 's/^PKG_BUILD_DEPENDS:=//p' "${feed_src}"/*/*/Makefile 2>/dev/null | grep -oE 'golang[0-9.]*' | sort -u)
+	mapfile -t go_pkgs < <(sed -nE 's/^PKG_BUILD_DEPENDS:=//p' "${feed_src}"/packages/*/*/Makefile 2>/dev/null | grep -oE 'golang[0-9.]*' | sort -u)
 	if [ "${#go_pkgs[@]}" -gt 0 ]; then
 		./scripts/feeds install -p packages "${go_pkgs[@]}"
 	fi

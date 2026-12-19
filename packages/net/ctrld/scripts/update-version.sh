@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fetch the latest (or specified) Control-D-Inc/ctrld release tarball and compute its SHA-256 checksum.
-# Pins PKG_VERSION, PKG_RELEASE:=1, and PKG_HASH in net/ctrld/Makefile.
+# Pins PKG_VERSION, PKG_RELEASE:=1, and PKG_HASH in packages/net/ctrld/Makefile.
 set -euo pipefail
 
 # Locate target package Makefile
@@ -11,10 +11,10 @@ TMP_TAR=""
 # Print CLI usage and examples.
 usage() {
 	cat <<'EOF'
-Pin PKG_VERSION, PKG_RELEASE:=1, and PKG_HASH in net/ctrld/Makefile.
+Pin PKG_VERSION, PKG_RELEASE:=1, and PKG_HASH in packages/net/ctrld/Makefile.
 
 Usage:
-  net/ctrld/scripts/update-version.sh [version]
+  packages/net/ctrld/scripts/update-version.sh [version]
 EOF
 }
 
@@ -57,7 +57,7 @@ resolve_version() {
 	printf '%s\n' "${tag#v}"
 }
 
-# Entrypoint resolving version, computing SHA-256, and updating net/ctrld/Makefile.
+# Entrypoint resolving version, computing SHA-256, and updating packages/net/ctrld/Makefile.
 main() {
 	if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
 		usage

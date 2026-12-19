@@ -4,13 +4,13 @@
 > This is a personal OpenWRT package. It has only been tested on router target I use.
 > Use at your own risk.
 
-OpenWrt 25.12+ package definition for [VictoriaMetrics `vmagent`](https://github.com/VictoriaMetrics/VictoriaMetrics/tree/master/app/vmagent) (`admin/vmagent`), a lightweight metrics collector and remote-write agent.
+OpenWrt 25.12+ package definition for [VictoriaMetrics `vmagent`](https://github.com/VictoriaMetrics/VictoriaMetrics/tree/master/app/vmagent) (`packages/admin/vmagent`), a lightweight metrics collector and remote-write agent.
 
 This package compiles upstream `vmagent` (`github.com/VictoriaMetrics/VictoriaMetrics/app/vmagent`) from Go source using the official OpenWrt `golang-package.mk` framework with debug symbols stripped (`-s -w`) and bundles native UCI configuration (`/etc/config/vmagent`), a default Prometheus scrape template (`/etc/vmagent/scrape.yml`), and a `procd` init script (`/etc/init.d/vmagent`).
 
-Unlike pinned packages, `admin/vmagent/Makefile` does not pin a static upstream version (`PKG_VERSION:=latest`, `PKG_HASH:=skip`); `scripts/build-apk.sh` and CI workflows automatically fetch the latest upstream release from `https://github.com/VictoriaMetrics/VictoriaMetrics` before every build. (If compiling standalone via `feeds.conf` without `scripts/build-apk.sh`, pass an explicit `PKG_VERSION=<ver>`.)
+Unlike pinned packages, `packages/admin/vmagent/Makefile` does not pin a static upstream version (`PKG_VERSION:=latest`, `PKG_HASH:=skip`); `scripts/build-apk.sh` and CI workflows automatically fetch the latest upstream release from `https://github.com/VictoriaMetrics/VictoriaMetrics` before every build. (If compiling standalone via `feeds.conf` without `scripts/build-apk.sh`, pass an explicit `PKG_VERSION=<ver>`.)
 
-See the [repository README](../../README.md) for feed setup, building, and repository hosting instructions.
+See the [repository README](../../../README.md) for feed setup, building, and repository hosting instructions.
 
 ---
 
@@ -38,7 +38,7 @@ grep -E 'VmRSS|VmSize' /proc/$(pidof vmagent)/status
 
 ### From the Hosted APK v3 Feed (Recommended)
 
-After adding this feed's public key and repository URL (see the [root README](../../README.md)), install directly on your OpenWrt 25.12+ router:
+After adding this feed's public key and repository URL (see the [root README](../../../README.md)), install directly on your OpenWrt 25.12+ router:
 
 ```sh
 apk update
