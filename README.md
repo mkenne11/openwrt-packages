@@ -54,7 +54,12 @@ apk add caddy
 apk add vmagent
 ```
 
-All network services in this feed install **disabled by default** (`option enabled '0'` in `/etc/config/<package>`). See [packages/admin/vmagent/README.md](packages/admin/vmagent/README.md), [packages/net/caddy/README.md](packages/net/caddy/README.md), or [packages/net/ctrld/README.md](packages/net/ctrld/README.md) to configure and enable each service.
+All network services in this feed install **disabled by default** (`option enabled '0'` in `/etc/config/<package>`).
+See package README files to enable and configure each service:
+- [packages/admin/vmagent/README.md](packages/admin/vmagent/README.md)
+- [packages/net/caddy/README.md](packages/net/caddy/README.md)
+- [packages/net/caddy-dns/README.md](packages/net/caddy-dns/README.md)
+- [packages/net/ctrld/README.md](packages/net/ctrld/README.md)
 
 ### Supported Targets & Architecture (CI Matrix)
 
