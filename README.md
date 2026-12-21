@@ -58,7 +58,6 @@ All network services in this feed install **disabled by default** (`option enabl
 See package README files to enable and configure each service:
 - [packages/admin/vmagent/README.md](packages/admin/vmagent/README.md)
 - [packages/net/caddy/README.md](packages/net/caddy/README.md)
-- [packages/net/caddy-dns/README.md](packages/net/caddy-dns/README.md)
 - [packages/net/ctrld/README.md](packages/net/ctrld/README.md)
 
 ### Supported Targets & Architecture (CI Matrix)
