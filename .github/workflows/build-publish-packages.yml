@@ -18,48 +18,26 @@ on:
     - cron: "17 4 * * *"
   workflow_dispatch:
     inputs:
-      openwrt_versions:
-        description: "OpenWrt release version override (comma-separated, e.g. 25.12.6; defaults to OPENWRT_VERSIONS)"
+      openwrt_version:
+        description: "OpenWrt release version override (comma-separated, e.g. 25.12.6; defaults to scripts/common.sh)"
         required: false
         default: ""
       packages:
         description: "Comma-separated package names to build, or 'all'"
         required: false
         default: "all"
-      # Both mediatek/filogic and mediatek/mt7622 share the aarch64_cortex-a53
-      # package architecture; CI defaults to mediatek/filogic and deduplicates
-      # multiple targets that map to the same architecture.
-      targets:
-        description: "JSON array of OpenWrt target/subtarget pairs (mediatek/filogic and mediatek/mt7622 both use aarch64_cortex-a53; duplicate-arch targets are deduplicated)"
+      package_versions:
+        description: "Optional per-package version overrides (comma-separated pkg=ver, e.g. ctrld=1.5.12,caddy=2.9.1)"
         required: false
-        default: '["mediatek/filogic"]'
+        default: ""
       deploy_pages:
         description: "Deploy built APK v3 repository to GitHub Pages"
         type: boolean
         required: false
         default: true
-      keep_versions:
-        description: "Max package versions to retain per package in feed (0 = keep all)"
-        required: false
-        default: "5"
-      version_mode:
-        description: "Default package version resolution mode"
-        type: choice
-        options:
-          - latest
-          - pinned
-        required: false
-        default: "latest"
-      package_versions:
-        description: "Optional per-package version overrides (comma-separated pkg=ver, e.g. ctrld=1.5.12,caddy=2.9.1)"
-        required: false
-        default: ""
 
 permissions:
   contents: read
-
-env:
-  OPENWRT_VERSIONS: '["25.12.6"]'
 
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('pr-ci-{0}', github.ref) || 'pages-apk-feed' }}
@@ -67,7 +45,7 @@ concurrency:
 
 jobs:
   # Validate shell scripts, init files, feed discovery, and repository hygiene before building
-  lint:
+  check:
     name: Syntax, Lint & Feed Hygiene
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
@@ -78,243 +56,123 @@ jobs:
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
 
-      - name: Run syntax & shellcheck checks
+      - name: Run syntax, shellcheck & feed hygiene checks
         run: make check
 
-      - name: Verify feed package discovery and hygiene
-        run: |
-          PKGS="$(make -s list-packages)"
-          echo "Discovered feed packages:"
-          echo "$PKGS"
-          test -n "$PKGS"
-
-          # Ensure no private signing keys are committed
-          if find . -name '*private-key*.pem' -not -path './.git/*' | grep -q .; then
-            echo "::error::Private key file detected in repository!"
-            exit 1
-          fi
-
-          # Ensure every package Makefile has an SPDX header and hash directive
-          for pkg in $PKGS; do
-            mk="${pkg}/Makefile"
-            grep -q 'SPDX-License-Identifier:' "$mk" || { echo "::error::Missing SPDX header in ${mk}"; exit 1; }
-            grep -qE '^PKG_(HASH|MIRROR_HASH):=' "$mk" || { echo "::error::Missing PKG_HASH/PKG_MIRROR_HASH in ${mk}"; exit 1; }
-          done
-
-  # Resolve OpenWrt versions, deduplicated targets, candidate packages, and target versions
-  prepare-matrix:
-    name: Resolve Build Matrix & Versions
-    needs: lint
-    if: ${{ !cancelled() && (needs.lint.result == 'success' || needs.lint.result == 'skipped') }}
+  # Select packages, build with cached native OpenWrt SDK, sign, merge live feed, and stage Pages
+  build-and-stage:
+    name: Build & Stage OpenWrt APK v3 Feed
+    needs: check
+    if: ${{ !cancelled() && (needs.check.result == 'success' || needs.check.result == 'skipped') }}
     runs-on: ubuntu-latest
+    environment: ${{ github.event_name != 'pull_request' && 'github-pages' || '' }}
     permissions:
       contents: read
       pages: read
     outputs:
-      openwrt_versions: ${{ steps.set.outputs.openwrt_versions }}
-      packages: ${{ steps.set.outputs.packages }}
-      targets: ${{ steps.set.outputs.targets }}
-      sign_and_upload: ${{ steps.set.outputs.sign_and_upload }}
-      deploy_pages: ${{ steps.set.outputs.deploy_pages }}
-      keep_versions: ${{ steps.set.outputs.keep_versions }}
-      version_mode: ${{ steps.set.outputs.version_mode }}
-      package_versions: ${{ steps.set.outputs.package_versions }}
-      should_build: ${{ steps.set.outputs.should_build }}
+      published: ${{ steps.stage.outputs.published }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 0 || 1 }}
 
       - name: Configure GitHub Pages
         id: pages
-        if: github.event_name == 'schedule'
+        if: github.event_name != 'pull_request'
         uses: actions/configure-pages@v6
 
-      # Compute OpenWrt versions, deduplicated targets, candidate packages, and build versions
-      - id: set
+      - name: Select packages and resolve target versions
+        id: select
         env:
           EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          INPUT_OPENWRT_VERSION: ${{ inputs.openwrt_version }}
+          INPUT_PACKAGES: ${{ inputs.packages }}
+          INPUT_PACKAGE_VERSIONS: ${{ inputs.package_versions }}
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
-          INPUT_VERSIONS: ${{ github.event.inputs.openwrt_versions }}
-          INPUT_PACKAGES: ${{ github.event.inputs.packages }}
-          INPUT_TARGETS: ${{ github.event.inputs.targets }}
-          INPUT_DEPLOY: ${{ github.event.inputs.deploy_pages }}
-          INPUT_KEEP_VERSIONS: ${{ github.event.inputs.keep_versions }}
-          INPUT_VERSION_MODE: ${{ github.event.inputs.version_mode }}
-          INPUT_PACKAGE_VERSIONS: ${{ github.event.inputs.package_versions }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          chmod +x scripts/prepare-matrix.sh
-          ./scripts/prepare-matrix.sh
-
-  # Compile and verify (plus sign & upload on trusted events) selected packages across the matrix
-  build:
-    name: OpenWrt ${{ matrix.openwrt_version }} (${{ matrix.target }})
-    needs: prepare-matrix
-    if: needs.prepare-matrix.outputs.should_build == 'true'
-    runs-on: ubuntu-latest
-    environment: ${{ needs.prepare-matrix.outputs.sign_and_upload == 'true' && 'github-pages' || '' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        openwrt_version: ${{ fromJson(needs.prepare-matrix.outputs.openwrt_versions) }}
-        target: ${{ fromJson(needs.prepare-matrix.outputs.targets) }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+        run: ./scripts/select-packages.sh
 
       - name: Install OpenWrt SDK host prerequisites
+        if: steps.select.outputs.should_build == 'true'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gawk libncurses-dev zlib1g-dev zstd
 
-      - name: Build OpenWrt ${{ matrix.openwrt_version }} APK v3 packages
+      - name: Cache OpenWrt SDK archive
+        if: steps.select.outputs.should_build == 'true'
+        uses: actions/cache@v6
+        with:
+          path: .build/sdk/*/*/*.tar.*
+          key: openwrt-sdk-${{ runner.os }}-${{ steps.select.outputs.sdk_cache_key }}
+
+      - name: Build packages and stage GitHub Pages feed
+        id: stage
+        if: steps.select.outputs.should_build == 'true'
         env:
-          OPENWRT_VERSION: ${{ matrix.openwrt_version }}
-          PACKAGES: ${{ needs.prepare-matrix.outputs.packages }}
-          VERSION_MODE: ${{ needs.prepare-matrix.outputs.version_mode }}
-          PACKAGE_VERSIONS: ${{ needs.prepare-matrix.outputs.package_versions }}
-          SIGN_AND_UPLOAD: ${{ needs.prepare-matrix.outputs.sign_and_upload }}
+          EVENT_NAME: ${{ github.event_name }}
+          OPENWRT_VERSIONS: ${{ steps.select.outputs.openwrt_versions }}
+          PACKAGES: ${{ steps.select.outputs.packages }}
+          PACKAGE_VERSIONS: ${{ steps.select.outputs.package_versions }}
+          INPUT_DEPLOY_PAGES: ${{ inputs.deploy_pages }}
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
           APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          # Log shared aarch64_cortex-a53 architecture coverage for MediaTek targets
-          if [ "${{ matrix.target }}" = "mediatek/filogic" ] || [ "${{ matrix.target }}" = "mediatek/mt7622" ]; then
-            echo "Building OpenWrt ${{ matrix.openwrt_version }} packages using SDK target '${{ matrix.target }}' (architecture aarch64_cortex-a53; supports both mediatek/filogic and mediatek/mt7622)"
+          deploy="true"
+          if [ "$EVENT_NAME" = "pull_request" ] || [ "${INPUT_DEPLOY_PAGES:-}" = "false" ]; then
+            deploy="false"
           fi
 
-          # Assemble build-apk.sh arguments for this matrix target and OpenWrt version
-          build_args=(
-            --target "${{ matrix.target }}"
-            --package "${PACKAGES}"
-            --openwrt-version "${OPENWRT_VERSION}"
-            --version-mode "${VERSION_MODE}"
-            --no-cache
-          )
-          [ -n "$PACKAGE_VERSIONS" ] && build_args+=(--version "$PACKAGE_VERSIONS")
-
-          # Write ECDSA signing key with restricted permissions and export host apk binary when publishing
-          if [ "$SIGN_AND_UPLOAD" = "true" ]; then
+          # Write ECDSA signing key once on trusted (non-PR) events
+          if [ "$EVENT_NAME" != "pull_request" ]; then
             mkdir -p keys
             (
               umask 077
               printf '%s\n' "$APK_SIGNING_PRIVATE_KEY" | tr -d '\r' > keys/private-key.pem
             )
             test -s keys/private-key.pem
-            build_args+=(--export-apk-bin .build/apk-host)
           fi
 
-          # Run native OpenWrt SDK build script to compile and index requested packages
-          chmod +x scripts/build-apk.sh
-          ./scripts/build-apk.sh "${build_args[@]}"
+          # Build requested packages for each OpenWrt release version
+          IFS=',' read -r -a versions <<< "$OPENWRT_VERSIONS"
+          IFS=',' read -r -a req_pkgs <<< "$PACKAGES"
+          for ver in "${versions[@]}"; do
+            build_args=(--package "$PACKAGES" --openwrt-version "$ver")
+            [ -n "$PACKAGE_VERSIONS" ] && build_args+=(--version "$PACKAGE_VERSIONS")
+            [ "$deploy" = "true" ] && build_args+=(--no-index)
+            ./scripts/build-apk.sh "${build_args[@]}"
 
-          # Locate generated architecture output dir and verify packages.adb and SHA256SUMS
-          SERIES="$(printf '%s\n' "${OPENWRT_VERSION}" | awk -F. '{print $1 "." $2}')"
-          ARCH_DIR="$(find "dist/${SERIES}" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-          test -n "$ARCH_DIR"
-          ls -lh "$ARCH_DIR"
-          test -f "${ARCH_DIR}/packages.adb"
-          test -f "${ARCH_DIR}/SHA256SUMS"
-          (cd "$ARCH_DIR" && sha256sum -c SHA256SUMS)
-
-          # Confirm an .apk artifact was produced for every explicitly requested package
-          if [ "$PACKAGES" != "all" ]; then
-            IFS=',' read -r -a REQ_PKGS <<< "$PACKAGES"
-            for pkg in "${REQ_PKGS[@]}"; do
+            series="$(printf '%s\n' "$ver" | awk -F. '{print $1 "." $2}')"
+            arch_dir="$(find "dist/${series}" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+            test -n "$arch_dir"
+            for pkg in "${req_pkgs[@]}"; do
               [ -n "$pkg" ] || continue
-              test -n "$(find "$ARCH_DIR" -maxdepth 1 -type f -name "${pkg}-*.apk" -print -quit)" \
-                || { echo "::error::Expected ${pkg}-*.apk not found in ${ARCH_DIR}"; exit 1; }
+              test -n "$(find "$arch_dir" -maxdepth 1 -type f -name "${pkg}-*.apk" -print -quit)" \
+                || { echo "::error::Expected ${pkg}-*.apk not found in ${arch_dir}"; exit 1; }
             done
+
+            if [ "$deploy" != "true" ]; then
+              test -f "${arch_dir}/packages.adb"
+              test -f "${arch_dir}/SHA256SUMS"
+              (cd "$arch_dir" && sha256sum -c SHA256SUMS)
+              [ "$EVENT_NAME" = "pull_request" ] || test -f "${arch_dir}/public-key.pem"
+            fi
+          done
+
+          # Merge live feed, prune old versions, re-sign packages.adb, and render Pages HTML
+          if [ "$deploy" = "true" ]; then
+            ./scripts/publish-feed.sh \
+              --dist-dir dist \
+              --public-dir public \
+              --upstream-base-url "$PAGES_BASE_URL"
+            find public -maxdepth 3 | sort
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
           fi
-
-          # Verify public signing key and exported host apk binary exist for downstream publishing
-          if [ "$SIGN_AND_UPLOAD" = "true" ]; then
-            test -f "${ARCH_DIR}/public-key.pem"
-            test -x .build/apk-host
-          fi
-
-          # Export OpenWrt series and target slug for subsequent artifact upload steps
-          TARGET_SLUG="$(printf '%s' "${{ matrix.target }}" | tr '/' '-')"
-          echo "SERIES=${SERIES}" >> "$GITHUB_ENV"
-          echo "ARTIFACT_TARGET=${TARGET_SLUG}" >> "$GITHUB_ENV"
-
-      - name: Upload target APK artifact
-        if: needs.prepare-matrix.outputs.sign_and_upload == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: apk-${{ env.SERIES }}-${{ env.ARTIFACT_TARGET }}
-          path: dist/${{ env.SERIES }}/**
-          if-no-files-found: error
-
-      - name: Upload static host apk v3 binary
-        if: needs.prepare-matrix.outputs.sign_and_upload == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: apk-host-${{ env.SERIES }}-${{ env.ARTIFACT_TARGET }}
-          path: .build/apk-host
-          if-no-files-found: error
-
-  # Merge built APKs with live feed versions, prune old releases, re-sign packages.adb, and stage Pages site
-  publish:
-    name: Assemble & Stage Pages Feed
-    needs: [prepare-matrix, build]
-    if: needs.prepare-matrix.outputs.should_build == 'true' && needs.prepare-matrix.outputs.deploy_pages == 'true'
-    runs-on: ubuntu-latest
-    environment: github-pages
-    permissions:
-      contents: read
-      pages: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-
-      - name: Configure GitHub Pages
-        id: pages
-        uses: actions/configure-pages@v6
-
-      - name: Download all target APK artifacts
-        uses: actions/download-artifact@v8
-        with:
-          pattern: apk-*
-          path: staging
-
-      - name: Download static host apk v3 binary
-        uses: actions/download-artifact@v8
-        with:
-          pattern: apk-host-*
-          path: staging-tools
-
-      - name: Assemble, merge, sign & render GitHub Pages APK v3 feed
-        env:
-          KEEP_VERSIONS: ${{ needs.prepare-matrix.outputs.keep_versions }}
-          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
-          APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
-        run: |
-          # Write ECDSA signing private key with restricted permissions
-          mkdir -p keys
-          (
-            umask 077
-            printf '%s\n' "$APK_SIGNING_PRIVATE_KEY" | tr -d '\r' > keys/private-key.pem
-          )
-          test -s keys/private-key.pem
-
-          # Locate the exported static host apk v3 binary and ensure scripts are executable
-          APK_HOST_BIN="$(find staging-tools -type f -name 'apk-host' | head -n 1)"
-          test -n "$APK_HOST_BIN"
-          chmod +x "$APK_HOST_BIN" scripts/publish-feed.sh
-
-          # Merge newly built APKs with live feed packages, prune old versions, re-sign, and render HTML indexes
-          ./scripts/publish-feed.sh \
-            --staging-dir staging \
-            --public-dir public \
-            --apk-bin "$APK_HOST_BIN" \
-            --upstream-base-url "$PAGES_BASE_URL" \
-            --keep-versions "$KEEP_VERSIONS"
-
-          find public -maxdepth 3 | sort
 
       - name: Upload Pages artifact
+        if: steps.stage.outputs.published == 'true'
         uses: actions/upload-pages-artifact@v5
         with:
           path: public
@@ -322,8 +180,8 @@ jobs:
   # Deploy the staged APK v3 repository and HTML indexes to GitHub Pages
   deploy:
     name: Deploy to GitHub Pages
-    needs: [prepare-matrix, publish]
-    if: needs.prepare-matrix.outputs.should_build == 'true' && needs.prepare-matrix.outputs.deploy_pages == 'true'
+    needs: build-and-stage
+    if: needs.build-and-stage.outputs.published == 'true'
     runs-on: ubuntu-latest
     permissions:
       pages: write

@@ -1,6 +1,14 @@
 # shellcheck shell=bash
-# Shared logging, temp-dir cleanup, HTTP retry, feed discovery, target mapping,
-# version resolution, and APK indexing helpers for scripts/*.sh.
+# Shared defaults, logging, temp-dir cleanup, HTTP retry, feed discovery,
+# target mapping, version resolution, and APK indexing helpers for scripts/*.sh.
+
+# Single source of truth for feed defaults (read by Makefile, scripts, and CI)
+# shellcheck disable=SC2034
+DEFAULT_OPENWRT_VERSION="25.12.6"
+# shellcheck disable=SC2034
+DEFAULT_TARGET="mediatek/filogic"
+# shellcheck disable=SC2034
+DEFAULT_KEEP_VERSIONS=5
 
 TMP_DIR=""
 CURL_RETRY_OPTS=(--retry 3 --retry-delay 5)
@@ -14,9 +22,9 @@ log() {
 	fi
 }
 
-# Print an error message (GitHub Actions annotation when CI_ANNOTATIONS=1) and exit 1.
+# Print an error message (GitHub Actions annotation on CI) and exit 1.
 die() {
-	if [ "${CI_ANNOTATIONS:-0}" -eq 1 ]; then
+	if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
 		printf '::error::%s\n' "$*"
 	elif [ -n "${LOG_PREFIX:-}" ]; then
 		printf '[%s] ERROR: %s\n' "$LOG_PREFIX" "$*" >&2
@@ -38,12 +46,10 @@ cleanup_tmp_dir() {
 	fi
 }
 
-# Create the shared temporary directory once per script run.
 init_tmp_dir() {
 	[ -n "${TMP_DIR:-}" ] || TMP_DIR="$(mktemp -d)"
 }
 
-# Ensure the temporary directory is removed on script exit.
 trap cleanup_tmp_dir EXIT
 
 # Execute curl with strict error handling and standard retry settings.
@@ -82,7 +88,6 @@ parse_version_overrides() {
 	local entry pkg ver
 	local -a entries=()
 	IFS=',' read -r -a entries <<< "$spec"
-	# Validate each pkg=ver entry and strip any leading 'v' prefix
 	for entry in "${entries[@]}"; do
 		[ -n "$entry" ] || continue
 		[[ "$entry" == *=* ]] || die "Invalid version override '${entry}' (expected pkg=version)"
@@ -116,12 +121,10 @@ resolve_latest_github_version() {
 	local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 	[ -n "$token" ] && api_args+=(-H "Authorization: Bearer ${token}")
 
-	# Query the GitHub releases API and extract the tag_name field
 	local tag="" effective_url=""
 	tag="$(curl_fetch "${api_args[@]}" "https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null \
 		| sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1 || true)"
 
-	# Fall back to the public /releases/latest redirect if the API request failed or was rate-limited
 	if [ -z "$tag" ]; then
 		effective_url="$(curl_fetch -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest" || true)"
 		if [[ "$effective_url" == *"/releases/tag/"* ]]; then
@@ -130,30 +133,23 @@ resolve_latest_github_version() {
 		fi
 	fi
 
-	# Abort if no tag was found and strip any leading 'v' prefix
 	[ -n "$tag" ] || die "Failed to determine latest release tag from github.com/${repo}"
 	printf '%s\n' "${tag#v}"
 }
 
-# Resolve target version for a package: explicit override > latest GitHub release > pinned Makefile.
+# Resolve target version: explicit override > PKG_VERSION:=latest (GitHub API) > pinned Makefile.
 resolve_package_version() {
-	local pkg="$1" mk="$2" version_mode="$3" override="${4:-}"
+	local pkg="$1" mk="$2" override="${3:-}"
 	local pinned_ver repo
 	pinned_ver="$(makefile_pkg_version "$mk")"
 	override="${override#v}"
 
-	# Apply precedence: explicit override > latest GitHub release > pinned Makefile version
-	if [ -n "$override" ] && [ "$override" != "latest" ] && [ "$override" != "pinned" ]; then
+	if [ -n "$override" ] && [ "$override" != "latest" ]; then
 		printf '%s\n' "$override"
-	elif [ "$override" = "latest" ] || [ "$pinned_ver" = "latest" ] || { [ -z "$override" ] && [ "$version_mode" = "latest" ]; }; then
+	elif [ "$override" = "latest" ] || [ "$pinned_ver" = "latest" ]; then
 		repo="$(github_repo_from_makefile "$mk")"
-		if [ -n "$repo" ]; then
-			resolve_latest_github_version "$repo"
-		elif [ "$pinned_ver" = "latest" ]; then
-			die "Package '${pkg}' uses PKG_VERSION:=latest but has no GitHub release URL in ${mk}"
-		else
-			printf '%s\n' "$pinned_ver"
-		fi
+		[ -n "$repo" ] || die "Package '${pkg}' uses latest resolution but has no GitHub URL in ${mk}"
+		resolve_latest_github_version "$repo"
 	else
 		printf '%s\n' "$pinned_ver"
 	fi

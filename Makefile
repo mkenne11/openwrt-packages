@@ -1,8 +1,7 @@
-# Default build configuration (override via make VAR=value)
-TARGET ?= mediatek/filogic
+# Default build configuration (override via make VAR=value; defaults read from scripts/common.sh)
+TARGET ?= $(shell sed -nE 's/^DEFAULT_TARGET="([^"]+)"/\1/p' scripts/common.sh)
 PACKAGE ?= all
-OPENWRT_VERSION ?= $(shell grep -E '^[[:space:]]*OPENWRT_VERSIONS:' .github/workflows/build-publish-packages.yml | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
-VERSION_MODE ?= latest
+OPENWRT_VERSION ?= $(shell sed -nE 's/^DEFAULT_OPENWRT_VERSION="([^"]+)"/\1/p' scripts/common.sh)
 PACKAGE_VERSIONS ?=
 IPV4 ?=
 
@@ -11,7 +10,7 @@ BASH_SCRIPTS := $(sort $(wildcard scripts/*.sh packages/*/*/scripts/*.sh .agents
 INIT_SCRIPTS := $(sort $(wildcard packages/*/*/files/*.init))
 UCI_DEFAULTS := $(sort $(wildcard packages/*/*/files/*.uci-defaults))
 
-.PHONY: help list-packages build update-version check clean
+.PHONY: help list-packages build check clean
 
 # Display available make targets and usage
 help:
@@ -21,8 +20,7 @@ help:
 	@echo "Targets:"
 	@echo "  make list-packages                                      List packages in this OpenWrt feed"
 	@echo "  make build [TARGET=mediatek/filogic] [PACKAGE=all]      Build .apk packages via native OpenWrt $(OPENWRT_VERSION) SDK"
-	@echo "  make update-version [PACKAGE=all] [VERSION=x.y.z]       Pin latest/given release & SHA-256 for packages with update-version.sh"
-	@echo "  make check                                              Validate shell syntax, formatting & feed structure"
+	@echo "  make check                                              Validate shell syntax, shellcheck & feed hygiene"
 	@echo "  make clean                                              Remove dist/, public/, and .build/ directories"
 
 # Discover all OpenWrt package directories in this feed
@@ -37,36 +35,10 @@ build:
 		--target "$(TARGET)" \
 		--package "$(PACKAGE)" \
 		--openwrt-version "$(OPENWRT_VERSION)" \
-		--version-mode "$(VERSION_MODE)" \
 		$(if $(PACKAGE_VERSIONS),--version "$(PACKAGE_VERSIONS)") \
 		$(if $(IPV4),--ipv4)
 
-# Update pinned package version(s) and SHA-256 hash(es) for packages providing scripts/update-version.sh
-update-version:
-	@set -e; \
-	ver="$(or $(VERSION),$(CTRLD_VERSION))"; \
-	if [ "$(PACKAGE)" = "all" ]; then \
-		for s in packages/*/*/scripts/update-version.sh; do \
-			[ -f "$$s" ] || continue; \
-			if [ -n "$$ver" ]; then "$$s" "$$ver"; else "$$s"; fi; \
-		done; \
-	else \
-		old_ifs="$$IFS"; IFS=','; \
-		for pkg in $(PACKAGE); do \
-			IFS="$$old_ifs"; \
-			matched=0; \
-			for s in packages/*/$$pkg/scripts/update-version.sh; do \
-				[ -f "$$s" ] || continue; \
-				if [ -n "$$ver" ]; then "$$s" "$$ver"; else "$$s"; fi; \
-				matched=1; \
-			done; \
-			if [ "$$matched" -eq 0 ]; then \
-				echo "Skipping '$$pkg': no scripts/update-version.sh (resolves latest version dynamically)."; \
-			fi; \
-		done; \
-	fi
-
-# Validate shell script syntax and run shellcheck when available
+# Validate shell syntax, run shellcheck when available, and enforce feed hygiene
 check:
 	@test -z "$(BASH_SCRIPTS)" || bash -n $(BASH_SCRIPTS)
 	@test -z "$(INIT_SCRIPTS) $(UCI_DEFAULTS)" || sh -n $(INIT_SCRIPTS) $(UCI_DEFAULTS)
@@ -75,7 +47,19 @@ check:
 		test -z "$(UCI_DEFAULTS)" || shellcheck -s sh $(UCI_DEFAULTS); \
 		test -z "$(INIT_SCRIPTS)" || shellcheck -s sh -e SC2034,SC3043,SC2154 $(INIT_SCRIPTS); \
 	fi
-	@echo "All syntax checks passed."
+	@set -e; \
+	pkgs="$$($(MAKE) -s list-packages)"; \
+	test -n "$$pkgs" || { echo "ERROR: No feed packages discovered" >&2; exit 1; }; \
+	if git rev-parse --is-inside-work-tree >/dev/null 2>&1 && git ls-files -- '*private-key*.pem' | grep -q .; then \
+		echo "ERROR: Tracked private key file detected in repository!" >&2; \
+		exit 1; \
+	fi; \
+	for pkg in $$pkgs; do \
+		mk="$${pkg}/Makefile"; \
+		grep -q 'SPDX-License-Identifier:' "$$mk" || { echo "ERROR: Missing SPDX header in $${mk}" >&2; exit 1; }; \
+		grep -qE '^PKG_(HASH|MIRROR_HASH):=' "$$mk" || { echo "ERROR: Missing PKG_HASH/PKG_MIRROR_HASH in $${mk}" >&2; exit 1; }; \
+	done
+	@echo "All syntax and feed hygiene checks passed."
 
 # Remove generated build and staging directories
 clean:

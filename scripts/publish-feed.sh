@@ -10,41 +10,49 @@ LOG_PREFIX="publish-feed"
 # shellcheck source=scripts/common.sh
 source "${SCRIPT_DIR}/common.sh"
 
-# Default CLI configuration
-STAGING_DIR=""
+DIST_DIR="${REPO_ROOT}/dist"
 PUBLIC_DIR=""
 APK_BIN=""
 UPSTREAM_BASE_URL=""
-KEEP_VERSIONS=5
+KEEP_VERSIONS="$DEFAULT_KEEP_VERSIONS"
 SIGN_KEY="${REPO_ROOT}/keys/private-key.pem"
 PUB_KEY="${REPO_ROOT}/keys/public-key.pem"
 KEYS_DIR=""
 
-# Print CLI usage and options.
 usage() {
-	cat <<'EOF'
+	cat <<EOF
 Assemble newly built OpenWrt APK v3 packages into a GitHub Pages feed directory,
 merge/verify previously published packages, prune old versions, rebuild signed
 packages.adb + SHA256SUMS, and generate 3-level static HTML index pages.
 
 Usage:
-  scripts/publish-feed.sh --public-dir <dir> --apk-bin <path> [options]
+  scripts/publish-feed.sh --public-dir <dir> [options]
 
 Options:
-      --staging-dir <dir>        CI artifact dir containing apk-<series>-<target>/<arch>/*.apk
+      --dist-dir <dir>           Built APK directory containing <series>/<arch>/*.apk (default: dist)
       --public-dir <dir>         Target GitHub Pages feed output directory (required)
-      --apk-bin <path>           Path to OpenWrt 25.12+ host `apk` v3 binary (required)
+      --apk-bin <path>           Path to OpenWrt 25.12+ host 'apk' v3 binary (auto-detected from .build/sdk)
       --upstream-base-url <url>  Existing live Pages base URL (e.g. https://user.github.io/repo)
-      --keep-versions <N>        Max versions retained per package (default: 5; 0 = keep all)
+      --keep-versions <N>        Max versions retained per package (default: ${DEFAULT_KEEP_VERSIONS}; 0 = keep all)
   -h, --help                     Show this help message
 EOF
 }
 
-# Parse, normalize, and validate CLI flags and required paths.
+find_apk_bin() {
+	local candidate
+	for candidate in "${REPO_ROOT}"/.build/sdk/*/*/sdk/staging_dir/host/bin/apk; do
+		if [ -x "$candidate" ]; then
+			printf '%s\n' "$candidate"
+			return 0
+		fi
+	done
+	command -v apk 2>/dev/null || return 1
+}
+
 parse_args() {
 	while [ $# -gt 0 ]; do
 		case "$1" in
-			--staging-dir)       STAGING_DIR="${2:?missing value for $1}"; shift 2 ;;
+			--dist-dir)          DIST_DIR="${2:?missing value for $1}"; shift 2 ;;
 			--public-dir)        PUBLIC_DIR="${2:?missing value for $1}"; shift 2 ;;
 			--apk-bin)           APK_BIN="${2:?missing value for $1}"; shift 2 ;;
 			--upstream-base-url) UPSTREAM_BASE_URL="${2:?missing value for $1}"; shift 2 ;;
@@ -58,14 +66,13 @@ parse_args() {
 	mkdir -p "$PUBLIC_DIR"
 	PUBLIC_DIR="$(realpath "$PUBLIC_DIR")"
 
-	# Validate optional --staging-dir and resolve to an absolute path
-	if [ -n "$STAGING_DIR" ]; then
-		[ -d "$STAGING_DIR" ] || die "Staging directory not found: ${STAGING_DIR}"
-		STAGING_DIR="$(realpath "$STAGING_DIR")"
+	if [ -n "$DIST_DIR" ]; then
+		[ -d "$DIST_DIR" ] || die "Dist directory not found: ${DIST_DIR}"
+		DIST_DIR="$(realpath "$DIST_DIR")"
 	fi
 
-	# Validate --apk-bin, --keep-versions integer, and normalize upstream base URL
-	[ -n "$APK_BIN" ] && [ -x "$APK_BIN" ] || die "Executable --apk-bin path is required"
+	[ -n "$APK_BIN" ] || APK_BIN="$(find_apk_bin || true)"
+	[ -n "$APK_BIN" ] && [ -x "$APK_BIN" ] || die "Executable host apk v3 binary not found (pass --apk-bin)"
 	APK_BIN="$(realpath -s "$APK_BIN")"
 
 	case "$KEEP_VERSIONS" in
@@ -74,56 +81,45 @@ parse_args() {
 	UPSTREAM_BASE_URL="${UPSTREAM_BASE_URL%/}"
 }
 
-# List .apk filenames in a directory ordered newest-version first.
 list_apks_desc() {
 	find "$1" -maxdepth 1 -type f -name '*.apk' -printf '%f\n' | sort -V -r
 }
 
-# Copy newly built CI .apk artifacts into public/<series>/<arch>/ and publish public-key.pem.
 stage_artifacts() {
-	# Copy staged CI artifacts from apk-<series>-<target>/<arch>/ into public/<series>/<arch>/
-	if [ -n "$STAGING_DIR" ]; then
-		local target_dir dir_base series arch_dir arch
-		local -a apks=()
-		for target_dir in "${STAGING_DIR}"/apk-*; do
-			[ -d "$target_dir" ] || continue
-			dir_base="${target_dir##*/apk-}"
-			series="${dir_base%%-*}"
-			for arch_dir in "${target_dir}"/*; do
-				[ -d "$arch_dir" ] || continue
-				arch="$(basename -- "$arch_dir")"
-				apks=("${arch_dir}"/*.apk)
-				[ "${#apks[@]}" -gt 0 ] || continue
-				mkdir -p "${PUBLIC_DIR}/${series}/${arch}"
-				cp -pf "${apks[@]}" "${PUBLIC_DIR}/${series}/${arch}/"
-			done
+	local series_dir series arch_dir arch
+	local -a apks=()
+	for series_dir in "${DIST_DIR}"/*; do
+		[ -d "$series_dir" ] || continue
+		series="$(basename -- "$series_dir")"
+		[[ "$series" =~ ^[0-9]+\.[0-9]+$ ]] || continue
+		for arch_dir in "${series_dir}"/*; do
+			[ -d "$arch_dir" ] || continue
+			arch="$(basename -- "$arch_dir")"
+			apks=("${arch_dir}"/*.apk)
+			[ "${#apks[@]}" -gt 0 ] || continue
+			mkdir -p "${PUBLIC_DIR}/${series}/${arch}"
+			cp -pf "${apks[@]}" "${PUBLIC_DIR}/${series}/${arch}/"
 		done
-	fi
-	# Publish public signing key at the feed root
-	if [ -f "$PUB_KEY" ]; then
-		cp -f "$PUB_KEY" "${PUBLIC_DIR}/public-key.pem"
-	fi
+	done
+
+	[ -f "$PUB_KEY" ] && cp -f "$PUB_KEY" "${PUBLIC_DIR}/public-key.pem"
 }
 
-# Download one upstream APK, verify its SHA-256 and ECDSA signature, and move it into feed_dir.
 fetch_verified_upstream_apk() {
 	local upstream_url="$1" fname="$2" expected_sha="$3" feed_dir="$4"
 	local dl_tmp="${TMP_DIR}/${fname}" actual_sha=""
 
-	# Download upstream APK to a temporary file
 	if ! curl_fetch -R "${upstream_url}/${fname}" -o "$dl_tmp"; then
 		log "WARNING: Failed to download upstream ${fname}; skipping"
 		rm -f "$dl_tmp"
 		return 1
 	fi
 	actual_sha="$(sha256sum "$dl_tmp" | awk '{print $1}')"
-	# Verify downloaded APK SHA-256 against the upstream manifest
 	if [ "$actual_sha" != "$expected_sha" ]; then
 		log "WARNING: SHA-256 mismatch for upstream ${fname}; skipping"
 		rm -f "$dl_tmp"
 		return 1
 	fi
-	# Verify ECDSA package signature when public keys are available
 	if [ -n "$KEYS_DIR" ] && ! "$APK_BIN" verify --keys-dir "$KEYS_DIR" "$dl_tmp" >/dev/null 2>&1; then
 		log "WARNING: ECDSA verification failed for upstream ${fname}; skipping"
 		rm -f "$dl_tmp"
@@ -131,16 +127,13 @@ fetch_verified_upstream_apk() {
 	fi
 
 	mv "$dl_tmp" "${feed_dir}/${fname}"
-	return 0
 }
 
-# Fetch previously published APKs from the live feed that are not superseded by newly built ones.
 merge_upstream_apks() {
 	local series="$1" arch="$2"
 	local feed_dir="${PUBLIC_DIR}/${series}/${arch}"
 	[ -n "$UPSTREAM_BASE_URL" ] || return 0
 
-	# Index newly built package versions so older revisions of the same version are superseded
 	local upstream_url="${UPSTREAM_BASE_URL}/${series}/${arch}"
 	local -A new_versions=()
 	local new_apk new_base
@@ -149,7 +142,6 @@ merge_upstream_apks() {
 		new_versions["${new_base%-r*.apk}"]="$new_base"
 	done
 
-	# Fetch live upstream SHA256SUMS manifest (skip merge if no prior feed exists)
 	local upstream_sums="${TMP_DIR}/${series}-${arch}.SHA256SUMS" http_code
 	http_code="$(curl_http_code "${upstream_url}/SHA256SUMS" "$upstream_sums")"
 	if [ "$http_code" != "200" ] || [ ! -s "$upstream_sums" ]; then
@@ -163,12 +155,10 @@ merge_upstream_apks() {
 		[ -n "$expected_sha" ] && [ -n "$fname" ] || continue
 		fname="$(basename -- "${fname#\*}")"
 		[[ "$fname" == *.apk ]] || continue
-		# Keep newly built copy when the exact same APK filename already exists
 		if [ -f "${feed_dir}/${fname}" ]; then
 			log "Overwriting upstream ${fname} with newly built copy"
 			continue
 		fi
-		# Skip upstream APK if superseded by a newly built copy of the same package version
 		upstream_pv="${fname%-r*.apk}"
 		if [ -n "${new_versions[$upstream_pv]:-}" ]; then
 			log "Superseding upstream ${fname} with ${new_versions[$upstream_pv]}"
@@ -180,25 +170,21 @@ merge_upstream_apks() {
 	done < "$upstream_sums"
 }
 
-# Retain only the newest KEEP_VERSIONS packages per package name in feed_dir.
 prune_old_apks() {
 	local feed_dir="$1"
 	local -a all_apks=("${feed_dir}"/*.apk)
 	[ "${#all_apks[@]}" -gt 0 ] || die "No .apk files found in ${feed_dir}"
 	[ "$KEEP_VERSIONS" -gt 0 ] || return 0
 
-	# Walk APKs newest-first and delete versions exceeding KEEP_VERSIONS per package
 	local -A seen=()
 	local base pkg_name count
 	while IFS= read -r base; do
 		[ -n "$base" ] || continue
-		# Extract package name by stripping -<version>-r<release>.apk suffix
 		if [[ "$base" =~ ^(.+)-[0-9][0-9A-Za-z._~+]*-r[0-9]+\.apk$ ]]; then
 			pkg_name="${BASH_REMATCH[1]}"
 		else
 			pkg_name="${base%.apk}"
 		fi
-		# Increment retained count for this package and prune excess older builds
 		count=$(( ${seen[$pkg_name]:-0} + 1 ))
 		seen["$pkg_name"]="$count"
 		if [ "$count" -gt "$KEEP_VERSIONS" ]; then
@@ -208,14 +194,12 @@ prune_old_apks() {
 	done < <(list_apks_desc "$feed_dir")
 }
 
-# Rebuild packages.adb (signed and verified when keys exist) and regenerate SHA256SUMS.
 index_arch_dir() {
 	local series="$1" arch="$2"
 	local feed_dir="${PUBLIC_DIR}/${series}/${arch}"
 	local -a retained=("${feed_dir}"/*.apk)
 	[ "${#retained[@]}" -gt 0 ] || die "No .apk files remaining in ${feed_dir} after pruning"
 
-	# Rebuild packages.adb, verify signatures if signed, and write SHA256SUMS
 	log "Indexing ${#retained[@]} package(s) in ${series}/${arch}..."
 	(
 		cd "$feed_dir"
@@ -228,14 +212,12 @@ index_arch_dir() {
 	)
 }
 
-# Escape HTML special characters (&, <, >, ") for safe template interpolation.
 html_escape() {
 	local s="$1"
 	s="${s//&/&amp;}"; s="${s//</&lt;}"; s="${s//>/&gt;}"; s="${s//\"/&quot;}"
 	printf '%s' "$s"
 }
 
-# Wrap stdin HTML body in the shared document template and write to out_file.
 render_page() {
 	local out_file="$1" title
 	title="$(html_escape "$2")"
@@ -268,7 +250,6 @@ HTML
 	} > "$out_file"
 }
 
-# Render an unordered HTML list of directory links from arguments.
 render_link_list() {
 	local item item_esc
 	printf '  <ul>\n'
@@ -279,14 +260,12 @@ render_link_list() {
 	printf '  </ul>\n'
 }
 
-# Generate Level 3 index: per-architecture package table with IEC sizes and UTC build dates.
 generate_arch_page() {
 	local series="$1" arch="$2"
 	local arch_dir="${PUBLIC_DIR}/${series}/${arch}"
-	local series_esc arch_esc apk_file apk_path apk_esc bytes mtime apk_size apk_date
+	local series_esc arch_esc apk_file apk_esc bytes mtime apk_size apk_date
 	series_esc="$(html_escape "$series")"
 	arch_esc="$(html_escape "$arch")"
-	# Render breadcrumb, feed links, and package table into arch index.html
 	{
 		cat <<HTML
   <nav class="breadcrumb"><a href="../../">Feed</a> / <a href="../"><code>${series_esc}</code></a> / <code>${arch_esc}</code></nav>
@@ -296,12 +275,10 @@ generate_arch_page() {
     <thead><tr><th>Package</th><th class="num">Size</th><th class="date">Build Date (UTC)</th></tr></thead>
     <tbody>
 HTML
-		# Emit one table row per APK ordered newest-first with IEC size and UTC mtime
 		while IFS= read -r apk_file; do
 			[ -n "$apk_file" ] || continue
-			apk_path="${arch_dir}/${apk_file}"
 			apk_esc="$(html_escape "$apk_file")"
-			read -r bytes mtime < <(stat -c '%s %Y' "$apk_path")
+			read -r bytes mtime < <(stat -c '%s %Y' "${arch_dir}/${apk_file}")
 			apk_size="$(numfmt --to=iec-i --suffix=B "$bytes")"
 			apk_date="$(date -u -d "@${mtime}" '+%Y-%m-%d %H:%M UTC')"
 			printf '      <tr><td><a href="%s"><code>%s</code></a></td><td class="num">%s</td><td class="date">%s</td></tr>\n' \
@@ -311,12 +288,10 @@ HTML
 	} | render_page "${arch_dir}/index.html" "OpenWrt ${series} / ${arch} — APK v3 Package Feed"
 }
 
-# Generate Level 2 index: per-series list of target architectures.
 generate_series_page() {
 	local series="$1"
 	shift
 	local series_esc
-	# Render series breadcrumb and architecture link list into series index.html
 	series_esc="$(html_escape "$series")"
 	{
 		printf '  <nav class="breadcrumb"><a href="../">Feed</a> / <code>%s</code></nav>\n' "$series_esc"
@@ -327,7 +302,6 @@ generate_series_page() {
 	} | render_page "${PUBLIC_DIR}/${series}/index.html" "OpenWrt ${series} — APK v3 Package Feed"
 }
 
-# Generate Level 1 index: root page listing all OpenWrt series.
 generate_root_page() {
 	{
 		printf '  <h1>OpenWrt APK v3 Package Feed</h1>\n'
@@ -337,22 +311,18 @@ generate_root_page() {
 	} | render_page "${PUBLIC_DIR}/index.html" "OpenWrt APK v3 Package Feed"
 }
 
-# Entrypoint coordinating staging, per-arch merge/pruning/indexing, and 3-level HTML page generation.
 main() {
 	parse_args "$@"
 	init_tmp_dir
 
-	# Isolate public signing key in a temporary directory for apk verify
 	if [ -f "$PUB_KEY" ]; then
 		KEYS_DIR="${TMP_DIR}/keys"
 		mkdir -p "$KEYS_DIR"
 		cp -f "$PUB_KEY" "${KEYS_DIR}/public-key.pem"
 	fi
 
-	# Copy newly built CI artifacts and public key into PUBLIC_DIR
 	stage_artifacts
 
-	# Discover OpenWrt major.minor series directories under PUBLIC_DIR
 	local -a series_list=() arch_list=()
 	mapfile -t series_list < <(
 		find "$PUBLIC_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' \
@@ -361,7 +331,6 @@ main() {
 	[ "${#series_list[@]}" -gt 0 ] || die "No OpenWrt major.minor directories found in ${PUBLIC_DIR}"
 
 	local series arch
-	# Merge, prune, index, and render HTML pages for each series and architecture
 	for series in "${series_list[@]}"; do
 		mapfile -t arch_list < <(
 			find "${PUBLIC_DIR}/${series}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | LC_ALL=C sort
@@ -375,7 +344,6 @@ main() {
 		generate_series_page "$series" "${arch_list[@]}"
 	done
 
-	# Render top-level root index.html listing all OpenWrt series
 	generate_root_page "${series_list[@]}"
 	log "Published feed ready under ${PUBLIC_DIR}"
 }

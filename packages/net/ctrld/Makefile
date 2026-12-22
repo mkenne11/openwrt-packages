@@ -5,15 +5,15 @@
 # Include OpenWrt buildroot base rules
 include $(TOPDIR)/rules.mk
 
-# Package identity and version
+# Package identity and dynamic upstream version (resolved to latest release before build)
 PKG_NAME:=ctrld
-PKG_VERSION:=1.5.11
+PKG_VERSION:=latest
 PKG_RELEASE:=1
 
-# Upstream source tarball and pinned SHA-256 checksum
+# Upstream source tarball (PKG_VERSION and PKG_HASH are resolved dynamically by scripts/build-apk.sh)
 PKG_SOURCE:=$(PKG_NAME)-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/Control-D-Inc/ctrld/tar.gz/v$(PKG_VERSION)?
-PKG_HASH:=2160a086b9113c5edb1df577390d7d4bc0a73b1ad856cc37483cef65889b63ba
+PKG_HASH:=skip
 
 # Maintainer and upstream license metadata
 PKG_MAINTAINER:=MJ <12181805+mkenne11@users.noreply.github.com>
