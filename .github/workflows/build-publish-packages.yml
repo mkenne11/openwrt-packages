@@ -1,7 +1,12 @@
+# CI/CD workflow to validate, build, sign, and publish OpenWrt 25.12+ APK v3 packages to GitHub Pages.
 name: Publish OpenWrt APK v3 Feed
 
+# Workflow triggers (PR validation, branch pushes, daily release check, and manual dispatch)
 on:
+  # Validate and dry-run builds on pull requests without signing or deploying
   pull_request:
+
+  # Build and publish when package definitions, keys, scripts, or workflow files change
   push:
     branches:
       - main
@@ -13,9 +18,13 @@ on:
       - "Makefile"
       - ".github/workflows/build-publish-packages.yml"
       - "!**/*.md"
+
+  # Scheduled daily check for new upstream package releases
   schedule:
     # Daily check at 04:17 UTC (off-peak minute) to build & publish new upstream releases
     - cron: "17 4 * * *"
+
+  # Manual dispatch with optional OpenWrt version, package, version override, and deploy controls
   workflow_dispatch:
     inputs:
       openwrt_version:
@@ -36,13 +45,16 @@ on:
         required: false
         default: true
 
+# Minimal default token permissions (elevated per-job only where needed)
 permissions:
   contents: read
 
+# Serialize feed deployments while cancelling superseded PR runs
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('pr-ci-{0}', github.ref) || 'pages-apk-feed' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Workflow jobs
 jobs:
   # Validate shell scripts, init files, feed discovery, and repository hygiene before building
   check:
@@ -72,6 +84,7 @@ jobs:
     outputs:
       published: ${{ steps.stage.outputs.published }}
     steps:
+      # Checkout source, discover live Pages URL, and determine which packages/versions to build
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
@@ -94,10 +107,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/select-packages.sh
 
+      # Prepare host build tools and restore cached OpenWrt SDK archive
       - name: Install OpenWrt SDK host prerequisites
         if: steps.select.outputs.should_build == 'true'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gawk libncurses-dev zlib1g-dev zstd
 
+      # Restore or save cached OpenWrt SDK tarball keyed by OS, release versions, and target
       - name: Cache OpenWrt SDK archive
         if: steps.select.outputs.should_build == 'true'
         uses: actions/cache@v6
@@ -105,6 +120,7 @@ jobs:
           path: .build/sdk/*/*/*.tar.*
           key: openwrt-sdk-${{ runner.os }}-${{ steps.select.outputs.sdk_cache_key }}
 
+      # Compile packages, verify outputs, and stage the signed GitHub Pages feed
       - name: Build packages and stage GitHub Pages feed
         id: stage
         if: steps.select.outputs.should_build == 'true'
@@ -118,6 +134,7 @@ jobs:
           APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          # Determine whether this run should assemble and deploy the GitHub Pages feed
           deploy="true"
           if [ "$EVENT_NAME" = "pull_request" ] || [ "${INPUT_DEPLOY_PAGES:-}" = "false" ]; then
             deploy="false"
@@ -137,11 +154,13 @@ jobs:
           IFS=',' read -r -a versions <<< "$OPENWRT_VERSIONS"
           IFS=',' read -r -a req_pkgs <<< "$PACKAGES"
           for ver in "${versions[@]}"; do
+            # Assemble build-apk.sh flags and compile selected packages
             build_args=(--package "$PACKAGES" --openwrt-version "$ver")
             [ -n "$PACKAGE_VERSIONS" ] && build_args+=(--version "$PACKAGE_VERSIONS")
             [ "$deploy" = "true" ] && build_args+=(--no-index)
             ./scripts/build-apk.sh "${build_args[@]}"
 
+            # Verify every requested package produced an .apk artifact
             series="$(printf '%s\n' "$ver" | awk -F. '{print $1 "." $2}')"
             arch_dir="$(find "dist/${series}" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
             test -n "$arch_dir"
@@ -151,6 +170,7 @@ jobs:
                 || { echo "::error::Expected ${pkg}-*.apk not found in ${arch_dir}"; exit 1; }
             done
 
+            # On non-deploy runs, verify local packages.adb, SHA256SUMS, and public key
             if [ "$deploy" != "true" ]; then
               test -f "${arch_dir}/packages.adb"
               test -f "${arch_dir}/SHA256SUMS"
@@ -171,6 +191,7 @@ jobs:
             echo "published=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Upload staged public/ directory as a GitHub Pages artifact for the deploy job
       - name: Upload Pages artifact
         if: steps.stage.outputs.published == 'true'
         uses: actions/upload-pages-artifact@v5

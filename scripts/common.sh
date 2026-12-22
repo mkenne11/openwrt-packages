@@ -10,6 +10,7 @@ DEFAULT_TARGET="mediatek/filogic"
 # shellcheck disable=SC2034
 DEFAULT_KEEP_VERSIONS=5
 
+# Shared temporary directory path and default curl retry flags
 TMP_DIR=""
 CURL_RETRY_OPTS=(--retry 3 --retry-delay 5)
 
@@ -39,17 +40,19 @@ require_cmd() {
 	command -v "$1" >/dev/null 2>&1 || die "Required command not found: $1"
 }
 
-# Lazily create and automatically clean up a shared per-run temporary directory.
+# Remove the shared temporary directory if it was created.
 cleanup_tmp_dir() {
 	if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
 		rm -rf "$TMP_DIR"
 	fi
 }
 
+# Lazily create the shared per-run temporary directory.
 init_tmp_dir() {
 	[ -n "${TMP_DIR:-}" ] || TMP_DIR="$(mktemp -d)"
 }
 
+# Ensure temporary files are removed on script exit
 trap cleanup_tmp_dir EXIT
 
 # Execute curl with strict error handling and standard retry settings.
@@ -87,6 +90,8 @@ parse_version_overrides() {
 	local -n _overrides_out="$2"
 	local entry pkg ver
 	local -a entries=()
+
+	# Split comma-separated pairs and store normalized (v-stripped) versions
 	IFS=',' read -r -a entries <<< "$spec"
 	for entry in "${entries[@]}"; do
 		[ -n "$entry" ] || continue
@@ -121,10 +126,12 @@ resolve_latest_github_version() {
 	local token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 	[ -n "$token" ] && api_args+=(-H "Authorization: Bearer ${token}")
 
+	# Try the GitHub Releases API first
 	local tag="" effective_url=""
 	tag="$(curl_fetch "${api_args[@]}" "https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null \
 		| sed -nE 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1 || true)"
 
+	# Fall back to following the /releases/latest HTTP redirect
 	if [ -z "$tag" ]; then
 		effective_url="$(curl_fetch -o /dev/null -w '%{url_effective}' "https://github.com/${repo}/releases/latest" || true)"
 		if [[ "$effective_url" == *"/releases/tag/"* ]]; then
@@ -133,6 +140,7 @@ resolve_latest_github_version() {
 		fi
 	fi
 
+	# Validate and strip leading 'v' prefix from tag
 	[ -n "$tag" ] || die "Failed to determine latest release tag from github.com/${repo}"
 	printf '%s\n' "${tag#v}"
 }
@@ -144,6 +152,7 @@ resolve_package_version() {
 	pinned_ver="$(makefile_pkg_version "$mk")"
 	override="${override#v}"
 
+	# Select explicit override, dynamic latest release, or pinned Makefile version
 	if [ -n "$override" ] && [ "$override" != "latest" ]; then
 		printf '%s\n' "$override"
 	elif [ "$override" = "latest" ] || [ "$pinned_ver" = "latest" ]; then
@@ -159,6 +168,8 @@ resolve_package_version() {
 apk_mkndx() {
 	local apk_bin="$1" sign_key="$2" output="$3"
 	shift 3
+
+	# Build mkndx arguments and attach signing key when available
 	local -a args=(mkndx --allow-untrusted)
 	if [ -n "$sign_key" ] && [ -f "$sign_key" ]; then
 		args+=(--sign-key "$sign_key")

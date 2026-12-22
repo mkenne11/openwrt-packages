@@ -2,6 +2,7 @@
 # Select packages and resolve target versions for CI builds (PR/push diff, daily schedule, or dispatch).
 set -euo pipefail
 
+# Resolve repository paths and load shared helper functions
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 LOG_PREFIX="select-packages"
@@ -9,6 +10,7 @@ LOG_PREFIX="select-packages"
 # shellcheck source=scripts/common.sh
 source "${SCRIPT_DIR}/common.sh"
 
+# CI workflow environment inputs and defaults
 EVENT_NAME="${EVENT_NAME:-}"
 BASE_SHA="${BASE_SHA:-}"
 TARGET="${TARGET:-$DEFAULT_TARGET}"
@@ -18,6 +20,7 @@ INPUT_PACKAGE_VERSIONS="${INPUT_PACKAGE_VERSIONS:-}"
 PAGES_BASE_URL="${PAGES_BASE_URL:-}"
 GITHUB_OUTPUT="${GITHUB_OUTPUT:-}"
 
+# Append a key=value output to GITHUB_OUTPUT (or stdout when running locally).
 write_output() {
 	if [ -n "$GITHUB_OUTPUT" ]; then
 		printf '%s=%s\n' "$1" "$2" >> "$GITHUB_OUTPUT"
@@ -26,12 +29,15 @@ write_output() {
 	fi
 }
 
+# Join positional arguments into a comma-separated string.
 join_csv() {
 	local IFS=','
 	printf '%s\n' "$*"
 }
 
+# Entrypoint selecting packages, resolving versions, and emitting CI step outputs.
 main() {
+	# Validate target and derive architecture and cache slug
 	local arch target_slug
 	arch="$(target_to_arch "$TARGET")" \
 		|| die "Unsupported target '${TARGET}' (expected mediatek/filogic or mediatek/mt7622)"
@@ -68,6 +74,7 @@ main() {
 
 	# Select candidate packages from dispatch input, non-Markdown git diff, or full feed
 	local -a candidates=()
+	# Use explicit comma-separated packages from manual workflow_dispatch input
 	if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_PACKAGES" ] && [ "$INPUT_PACKAGES" != "all" ]; then
 		local -a req_list=()
 		local req
@@ -76,6 +83,7 @@ main() {
 			req="${req//[[:space:]]/}"
 			[ -n "$req" ] && candidates+=("$req")
 		done
+	# On PR/push, select packages touched by non-Markdown changes (or all if build infra changed)
 	elif [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "push" ]; then
 		if [ -z "$BASE_SHA" ] || [[ "$BASE_SHA" =~ ^0+$ ]] \
 			|| ! git -C "$REPO_ROOT" cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
@@ -129,6 +137,7 @@ main() {
 		local base_url="${PAGES_BASE_URL%/}" sums_path http_code all_sums_ok=1
 		local -A sums_files=()
 		init_tmp_dir
+		# Fetch live SHA256SUMS for every target series
 		for series in "${series_list[@]}"; do
 			sums_path="${TMP_DIR}/${series}-${arch}.SHA256SUMS"
 			http_code="$(curl_http_code "${base_url}/${series}/${arch}/SHA256SUMS" "$sums_path")"
@@ -139,9 +148,12 @@ main() {
 			fi
 			sums_files["$series"]="$sums_path"
 		done
+
+		# Keep only packages missing from any target series' live feed
 		if [ "$all_sums_ok" -eq 1 ]; then
 			build_pkgs=()
 			local apk_name published feed_url
+			# Check each candidate .apk against every series' SHA256SUMS and live HTTP HEAD
 			for pkg in "${candidates[@]}"; do
 				apk_name="${pkg}-${resolved[$pkg]}-r1.apk"
 				published=1
@@ -168,6 +180,7 @@ main() {
 	versions_csv="$(join_csv "${versions[@]}")"
 	sdk_cache_key="${versions_csv//,/-}-${target_slug}"
 
+	# Set should_build=false if nothing to build; otherwise format CSV package and version lists
 	if [ "${#build_pkgs[@]}" -eq 0 ]; then
 		should_build="false"
 		if [ "$EVENT_NAME" = "schedule" ]; then
