@@ -210,7 +210,7 @@ jobs:
   stage:
     name: Stage OpenWrt APK v3 Feed
     needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name != 'pull_request' && inputs.deploy_pages != false }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.deploy_pages) }}
     runs-on: ubuntu-latest
     environment: github-pages
     permissions:
