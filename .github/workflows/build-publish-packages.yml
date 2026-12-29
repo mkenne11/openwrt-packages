@@ -24,30 +24,8 @@ on:
     # Daily check at 04:17 UTC (off-peak minute) to build & publish new upstream releases
     - cron: "17 4 * * *"
 
-  # Manual dispatch with optional matrix filters, package selection, version overrides, and deploy controls
+  # Manual one-click rebuild and publish from the GitHub Actions UI
   workflow_dispatch:
-    inputs:
-      openwrt_version:
-        description: "Optional OpenWrt release version filter from matrix (comma-separated, e.g. 25.12.6; blank = all matrix versions)"
-        required: false
-        default: ""
-      cpu_arch:
-        description: "Optional router CPU architecture filter from matrix (comma-separated, e.g. aarch64_cortex-a53; blank = all matrix architectures)"
-        required: false
-        default: ""
-      packages:
-        description: "Comma-separated package names to build, or 'all'"
-        required: false
-        default: "all"
-      package_versions:
-        description: "Optional per-package version overrides (comma-separated pkg=ver, e.g. ctrld=1.5.12,caddy=2.9.1)"
-        required: false
-        default: ""
-      deploy_pages:
-        description: "Deploy built APK v3 repository to GitHub Pages"
-        type: boolean
-        required: false
-        default: true
 
 # Minimal default token permissions (elevated per-job only where needed)
 permissions:
@@ -111,10 +89,6 @@ jobs:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           MATRIX_OPENWRT_VERSION: ${{ matrix.openwrt_version }}
           MATRIX_CPU_ARCH: ${{ matrix.cpu_arch }}
-          INPUT_OPENWRT_VERSION: ${{ inputs.openwrt_version }}
-          INPUT_CPU_ARCH: ${{ inputs.cpu_arch }}
-          INPUT_PACKAGES: ${{ inputs.packages }}
-          INPUT_PACKAGE_VERSIONS: ${{ inputs.package_versions }}
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/select-packages.sh
@@ -133,7 +107,6 @@ jobs:
 
       # Compile and verify packages for this OpenWrt release version and CPU architecture
       - name: Build and verify packages
-        id: compile
         if: steps.select.outputs.should_build == 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -142,16 +115,9 @@ jobs:
           CPU_ARCH: ${{ steps.select.outputs.cpu_arch }}
           PACKAGES: ${{ steps.select.outputs.packages }}
           PACKAGE_VERSIONS: ${{ steps.select.outputs.package_versions }}
-          INPUT_DEPLOY_PAGES: ${{ inputs.deploy_pages }}
           APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          # Determine whether built artifacts will be staged for GitHub Pages deployment
-          deploy="true"
-          if [ "$EVENT_NAME" = "pull_request" ] || [ "${INPUT_DEPLOY_PAGES:-}" = "false" ]; then
-            deploy="false"
-          fi
-
           # Write ECDSA signing key on trusted (non-PR) events
           if [ "$EVENT_NAME" != "pull_request" ]; then
             mkdir -p keys
@@ -165,7 +131,7 @@ jobs:
           # Compile selected packages for this matrix cell
           build_args=(--arch "$CPU_ARCH" --openwrt-version "$OPENWRT_VERSION" --package "$PACKAGES")
           [ -n "$PACKAGE_VERSIONS" ] && build_args+=(--version "$PACKAGE_VERSIONS")
-          [ "$deploy" = "true" ] && build_args+=(--no-index)
+          [ "$EVENT_NAME" != "pull_request" ] && build_args+=(--no-index)
           ./scripts/build-apk.sh "${build_args[@]}"
 
           # Verify every requested package produced an .apk artifact
@@ -178,39 +144,47 @@ jobs:
               || { echo "::error::Expected ${pkg}-*.apk not found in ${arch_dir}"; exit 1; }
           done
 
-          # On non-deploy runs, verify local packages.adb, SHA256SUMS, and public key
-          if [ "$deploy" != "true" ]; then
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            # On PR dry-runs, verify local packages.adb and SHA256SUMS
             test -f "${arch_dir}/packages.adb"
             test -f "${arch_dir}/SHA256SUMS"
             (cd "$arch_dir" && sha256sum -c SHA256SUMS)
-            [ "$EVENT_NAME" = "pull_request" ] || test -f "${arch_dir}/public-key.pem"
-            echo "upload_artifacts=false" >> "$GITHUB_OUTPUT"
           else
-            echo "upload_artifacts=true" >> "$GITHUB_OUTPUT"
+            # Export the standalone SDK host apk v3 ELF binary (not the bundled ld-linux wrapper)
+            sdk_apk_dir="$(find .build/sdk -path '*/sdk/staging_dir/host/bin' -type d -print -quit)"
+            test -n "$sdk_apk_dir" || { echo "::error::SDK host bin directory not found"; exit 1; }
+            apk_host_src="${sdk_apk_dir}/.apk.bin"
+            [ -x "$apk_host_src" ] || apk_host_src="${sdk_apk_dir}/apk"
+            test -x "$apk_host_src" || { echo "::error::Host apk v3 binary not found in ${sdk_apk_dir}"; exit 1; }
+            cp -f "$apk_host_src" .build/apk-host
+            chmod 755 .build/apk-host
+            .build/apk-host --version
           fi
 
-      # Upload built .apk artifacts and SDK host apk binary for the Pages staging job
+      # Upload built .apk artifacts and standalone host apk binary for the Pages staging job
       - name: Upload built APK artifacts
-        if: steps.compile.outputs.upload_artifacts == 'true'
+        if: steps.select.outputs.should_build == 'true' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
           name: apk-dist-${{ matrix.openwrt_version }}-${{ matrix.cpu_arch }}
           path: dist
+          if-no-files-found: error
           retention-days: 1
 
       - name: Upload host apk binary
-        if: steps.compile.outputs.upload_artifacts == 'true'
+        if: steps.select.outputs.should_build == 'true' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
           name: apk-host-${{ matrix.openwrt_version }}-${{ matrix.cpu_arch }}
-          path: .build/sdk/*/*/sdk/staging_dir/host/bin/apk
+          path: .build/apk-host
+          if-no-files-found: error
           retention-days: 1
 
   # Merge all matrix build outputs with the live feed, prune old versions, sign indexes, and stage Pages
   stage:
     name: Stage OpenWrt APK v3 Feed
     needs: build
-    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.deploy_pages) }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     environment: github-pages
     permissions:
@@ -237,7 +211,6 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           pattern: apk-host-*
-          merge-multiple: true
           path: .host-tools
 
       - name: Merge live feed, sign indexes, and stage Pages
@@ -253,10 +226,11 @@ jobs:
             exit 0
           fi
 
-          # Locate the downloaded host apk v3 binary and ensure it is executable
-          apk_bin="$(find .host-tools -type f -name apk -print -quit)"
+          # Locate the downloaded standalone host apk v3 binary and verify it runs
+          apk_bin="$(find .host-tools -type f -name apk-host -print -quit)"
           test -n "$apk_bin" || { echo "::error::Host apk v3 binary not found in downloaded artifacts"; exit 1; }
           chmod +x "$apk_bin"
+          "$apk_bin" --version
 
           # Write ECDSA signing key for packages.adb index signing
           mkdir -p keys

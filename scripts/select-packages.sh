@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Select packages and resolve target versions for a CI matrix cell (PR/push diff, daily schedule, or dispatch).
+# Select packages and resolve target versions for a CI matrix cell (PR/push diff, daily schedule, or manual dispatch).
 set -euo pipefail
 
 # Resolve repository paths and load shared helper functions
@@ -16,10 +16,6 @@ BASE_SHA="${BASE_SHA:-}"
 MATRIX_OPENWRT_VERSION="${MATRIX_OPENWRT_VERSION:-}"
 MATRIX_CPU_ARCH="${MATRIX_CPU_ARCH:-}"
 TARGET="${TARGET:-$DEFAULT_TARGET}"
-INPUT_OPENWRT_VERSION="${INPUT_OPENWRT_VERSION:-}"
-INPUT_CPU_ARCH="${INPUT_CPU_ARCH:-}"
-INPUT_PACKAGES="${INPUT_PACKAGES:-all}"
-INPUT_PACKAGE_VERSIONS="${INPUT_PACKAGE_VERSIONS:-}"
 PAGES_BASE_URL="${PAGES_BASE_URL:-}"
 GITHUB_OUTPUT="${GITHUB_OUTPUT:-}"
 
@@ -36,30 +32,6 @@ write_output() {
 join_csv() {
 	local IFS=','
 	printf '%s\n' "$*"
-}
-
-# Check whether a comma-separated list contains the given value (ignoring whitespace).
-csv_contains() {
-	local list="$1" needle="$2" item
-	local -a items=()
-	IFS=',' read -r -a items <<< "$list"
-	for item in "${items[@]}"; do
-		item="${item//[[:space:]]/}"
-		[ "$item" = "$needle" ] && return 0
-	done
-	return 1
-}
-
-# Emit all step outputs in a single place.
-emit_outputs() {
-	local should_build="$1" pkgs_csv="$2" pkg_vers_csv="$3" openwrt_version="$4" series="$5" arch="$6" sdk_cache_key="$7"
-	write_output "should_build" "$should_build"
-	write_output "packages" "$pkgs_csv"
-	write_output "package_versions" "$pkg_vers_csv"
-	write_output "openwrt_version" "$openwrt_version"
-	write_output "openwrt_series" "$series"
-	write_output "cpu_arch" "$arch"
-	write_output "sdk_cache_key" "$sdk_cache_key"
 }
 
 # Entrypoint selecting packages, resolving versions, and emitting CI step outputs for one matrix cell.
@@ -79,28 +51,12 @@ main() {
 
 	# Resolve and validate OpenWrt release version and major.minor series
 	local openwrt_version series sdk_cache_key
-	openwrt_version="${MATRIX_OPENWRT_VERSION:-${INPUT_OPENWRT_VERSION:-$DEFAULT_OPENWRT_VERSION}}"
+	openwrt_version="${MATRIX_OPENWRT_VERSION:-$DEFAULT_OPENWRT_VERSION}"
 	openwrt_version="${openwrt_version//[[:space:]]/}"
 	[[ "$openwrt_version" =~ ^([0-9]+\.[0-9]+)\.[0-9]+$ ]] \
 		|| die "Invalid OpenWrt version '${openwrt_version}' (expected e.g. ${DEFAULT_OPENWRT_VERSION})"
 	series="${BASH_REMATCH[1]}"
 	sdk_cache_key="${openwrt_version}-${target_slug}"
-
-	# Apply optional workflow_dispatch matrix filters for OpenWrt version and CPU architecture
-	if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-		if [ -n "$MATRIX_OPENWRT_VERSION" ] && [ -n "$INPUT_OPENWRT_VERSION" ] \
-			&& ! csv_contains "$INPUT_OPENWRT_VERSION" "$openwrt_version"; then
-			log "Skipping OpenWrt ${openwrt_version} (filtered by workflow_dispatch openwrt_version=${INPUT_OPENWRT_VERSION})."
-			emit_outputs "false" "" "" "$openwrt_version" "$series" "$arch" "$sdk_cache_key"
-			return 0
-		fi
-		if [ -n "$MATRIX_CPU_ARCH" ] && [ -n "$INPUT_CPU_ARCH" ] \
-			&& ! csv_contains "$INPUT_CPU_ARCH" "$arch"; then
-			log "Skipping CPU architecture ${arch} (filtered by workflow_dispatch cpu_arch=${INPUT_CPU_ARCH})."
-			emit_outputs "false" "" "" "$openwrt_version" "$series" "$arch" "$sdk_cache_key"
-			return 0
-		fi
-	fi
 
 	# Discover all feed packages and index name <-> relative path
 	local -a all_paths=() all_pkgs=()
@@ -116,19 +72,9 @@ main() {
 	done
 	[ "${#all_pkgs[@]}" -gt 0 ] || die "No feed packages discovered"
 
-	# Select candidate packages from dispatch input, non-Markdown git diff, or full feed
+	# Select candidate packages from non-Markdown git diff (PR/push) or full feed (schedule/dispatch)
 	local -a candidates=()
-	# Use explicit comma-separated packages from manual workflow_dispatch input
-	if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_PACKAGES" ] && [ "$INPUT_PACKAGES" != "all" ]; then
-		local -a req_list=()
-		local req
-		IFS=',' read -r -a req_list <<< "$INPUT_PACKAGES"
-		for req in "${req_list[@]}"; do
-			req="${req//[[:space:]]/}"
-			[ -n "$req" ] && candidates+=("$req")
-		done
-	# On PR/push, select packages touched by non-Markdown changes (or all if build infra changed)
-	elif [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "push" ]; then
+	if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "push" ]; then
 		if [ -z "$BASE_SHA" ] || [[ "$BASE_SHA" =~ ^0+$ ]] \
 			|| ! git -C "$REPO_ROOT" cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
 			log "Base commit unavailable; selecting all feed packages."
@@ -164,13 +110,12 @@ main() {
 	fi
 
 	# Resolve target versions for all candidate packages
-	local -A overrides=() resolved=()
-	[ -n "$INPUT_PACKAGE_VERSIONS" ] && parse_version_overrides "$INPUT_PACKAGE_VERSIONS" overrides
+	local -A resolved=()
 	local pkg mk ver
 	for pkg in "${candidates[@]}"; do
 		[ -n "${pkg_path[$pkg]:-}" ] || die "Unknown package '${pkg}'"
 		mk="${REPO_ROOT}/${pkg_path[$pkg]}/Makefile"
-		ver="$(resolve_package_version "$pkg" "$mk" "${overrides[$pkg]:-}")"
+		ver="$(resolve_package_version "$pkg" "$mk")"
 		resolved["$pkg"]="$ver"
 		log "Resolved ${pkg} version: ${ver}"
 	done
@@ -221,7 +166,13 @@ main() {
 		log "Packages to build (${openwrt_version} / ${arch}): ${pkgs_csv} (${pkg_vers_csv})"
 	fi
 
-	emit_outputs "$should_build" "$pkgs_csv" "$pkg_vers_csv" "$openwrt_version" "$series" "$arch" "$sdk_cache_key"
+	write_output "should_build" "$should_build"
+	write_output "packages" "$pkgs_csv"
+	write_output "package_versions" "$pkg_vers_csv"
+	write_output "openwrt_version" "$openwrt_version"
+	write_output "openwrt_series" "$series"
+	write_output "cpu_arch" "$arch"
+	write_output "sdk_cache_key" "$sdk_cache_key"
 }
 
 main "$@"
