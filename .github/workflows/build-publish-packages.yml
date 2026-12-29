@@ -67,7 +67,7 @@ jobs:
       fail-fast: false
       matrix:
         openwrt_version:
-          - "25.12.6"
+          - "25.12.7"
         cpu_arch:
           - "aarch64_cortex-a53"
     steps:
