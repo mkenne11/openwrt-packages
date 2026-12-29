@@ -39,7 +39,7 @@ Detailed description of the repository layout and the purpose of each file and d
 │   ├── publish-feed.sh            # Stage dist APKs, merge/prune live feed versions, sign packages.adb & render HTML indexes
 │   └── select-packages.sh         # Select changed/outdated packages & resolve target versions for CI
 ├── .github/workflows/
-│   └── build-publish-packages.yml # 3-job CI lint, cached SDK build/stage & GitHub Pages feed deploy workflow
+│   └── build-publish-packages.yml # 4-job matrix CI workflow (check, version × arch build, Pages stage & deploy)
 ├── Makefile                       # Convenience wrapper targets (build, check, list-packages, clean)
 └── LICENSE                        # GPL-2.0-only (packaging definitions & scripts)
 ```

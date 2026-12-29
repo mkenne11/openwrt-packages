@@ -24,11 +24,15 @@ on:
     # Daily check at 04:17 UTC (off-peak minute) to build & publish new upstream releases
     - cron: "17 4 * * *"
 
-  # Manual dispatch with optional OpenWrt version, package, version override, and deploy controls
+  # Manual dispatch with optional matrix filters, package selection, version overrides, and deploy controls
   workflow_dispatch:
     inputs:
       openwrt_version:
-        description: "OpenWrt release version override (comma-separated, e.g. 25.12.6; defaults to scripts/common.sh)"
+        description: "Optional OpenWrt release version filter from matrix (comma-separated, e.g. 25.12.6; blank = all matrix versions)"
+        required: false
+        default: ""
+      cpu_arch:
+        description: "Optional router CPU architecture filter from matrix (comma-separated, e.g. aarch64_cortex-a53; blank = all matrix architectures)"
         required: false
         default: ""
       packages:
@@ -71,9 +75,9 @@ jobs:
       - name: Run syntax, shellcheck & feed hygiene checks
         run: make check
 
-  # Select packages, build with cached native OpenWrt SDK, sign, merge live feed, and stage Pages
-  build-and-stage:
-    name: Build & Stage OpenWrt APK v3 Feed
+  # Build and sign packages in parallel across configured OpenWrt versions and router CPU architectures
+  build:
+    name: Build (${{ matrix.openwrt_version }} / ${{ matrix.cpu_arch }})
     needs: check
     if: ${{ !cancelled() && (needs.check.result == 'success' || needs.check.result == 'skipped') }}
     runs-on: ubuntu-latest
@@ -81,8 +85,13 @@ jobs:
     permissions:
       contents: read
       pages: read
-    outputs:
-      published: ${{ steps.stage.outputs.published }}
+    strategy:
+      fail-fast: false
+      matrix:
+        openwrt_version:
+          - "25.12.6"
+        cpu_arch:
+          - "aarch64_cortex-a53"
     steps:
       # Checkout source, discover live Pages URL, and determine which packages/versions to build
       - name: Checkout repository
@@ -100,19 +109,21 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          MATRIX_OPENWRT_VERSION: ${{ matrix.openwrt_version }}
+          MATRIX_CPU_ARCH: ${{ matrix.cpu_arch }}
           INPUT_OPENWRT_VERSION: ${{ inputs.openwrt_version }}
+          INPUT_CPU_ARCH: ${{ inputs.cpu_arch }}
           INPUT_PACKAGES: ${{ inputs.packages }}
           INPUT_PACKAGE_VERSIONS: ${{ inputs.package_versions }}
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/select-packages.sh
 
-      # Prepare host build tools and restore cached OpenWrt SDK archive
+      # Prepare host build tools and restore cached OpenWrt SDK archive for this matrix cell
       - name: Install OpenWrt SDK host prerequisites
         if: steps.select.outputs.should_build == 'true'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gawk libncurses-dev zlib1g-dev zstd
 
-      # Restore or save cached OpenWrt SDK tarball keyed by OS, release versions, and target
       - name: Cache OpenWrt SDK archive
         if: steps.select.outputs.should_build == 'true'
         uses: actions/cache@v6
@@ -120,27 +131,28 @@ jobs:
           path: .build/sdk/*/*/*.tar.*
           key: openwrt-sdk-${{ runner.os }}-${{ steps.select.outputs.sdk_cache_key }}
 
-      # Compile packages, verify outputs, and stage the signed GitHub Pages feed
-      - name: Build packages and stage GitHub Pages feed
-        id: stage
+      # Compile and verify packages for this OpenWrt release version and CPU architecture
+      - name: Build and verify packages
+        id: compile
         if: steps.select.outputs.should_build == 'true'
         env:
           EVENT_NAME: ${{ github.event_name }}
-          OPENWRT_VERSIONS: ${{ steps.select.outputs.openwrt_versions }}
+          OPENWRT_VERSION: ${{ steps.select.outputs.openwrt_version }}
+          OPENWRT_SERIES: ${{ steps.select.outputs.openwrt_series }}
+          CPU_ARCH: ${{ steps.select.outputs.cpu_arch }}
           PACKAGES: ${{ steps.select.outputs.packages }}
           PACKAGE_VERSIONS: ${{ steps.select.outputs.package_versions }}
           INPUT_DEPLOY_PAGES: ${{ inputs.deploy_pages }}
-          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
           APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          # Determine whether this run should assemble and deploy the GitHub Pages feed
+          # Determine whether built artifacts will be staged for GitHub Pages deployment
           deploy="true"
           if [ "$EVENT_NAME" = "pull_request" ] || [ "${INPUT_DEPLOY_PAGES:-}" = "false" ]; then
             deploy="false"
           fi
 
-          # Write ECDSA signing key once on trusted (non-PR) events
+          # Write ECDSA signing key on trusted (non-PR) events
           if [ "$EVENT_NAME" != "pull_request" ]; then
             mkdir -p keys
             (
@@ -150,50 +162,122 @@ jobs:
             test -s keys/private-key.pem
           fi
 
-          # Build requested packages for each OpenWrt release version
-          IFS=',' read -r -a versions <<< "$OPENWRT_VERSIONS"
+          # Compile selected packages for this matrix cell
+          build_args=(--arch "$CPU_ARCH" --openwrt-version "$OPENWRT_VERSION" --package "$PACKAGES")
+          [ -n "$PACKAGE_VERSIONS" ] && build_args+=(--version "$PACKAGE_VERSIONS")
+          [ "$deploy" = "true" ] && build_args+=(--no-index)
+          ./scripts/build-apk.sh "${build_args[@]}"
+
+          # Verify every requested package produced an .apk artifact
+          arch_dir="dist/${OPENWRT_SERIES}/${CPU_ARCH}"
+          test -d "$arch_dir"
           IFS=',' read -r -a req_pkgs <<< "$PACKAGES"
-          for ver in "${versions[@]}"; do
-            # Assemble build-apk.sh flags and compile selected packages
-            build_args=(--package "$PACKAGES" --openwrt-version "$ver")
-            [ -n "$PACKAGE_VERSIONS" ] && build_args+=(--version "$PACKAGE_VERSIONS")
-            [ "$deploy" = "true" ] && build_args+=(--no-index)
-            ./scripts/build-apk.sh "${build_args[@]}"
-
-            # Verify every requested package produced an .apk artifact
-            series="$(printf '%s\n' "$ver" | awk -F. '{print $1 "." $2}')"
-            arch_dir="$(find "dist/${series}" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-            test -n "$arch_dir"
-            for pkg in "${req_pkgs[@]}"; do
-              [ -n "$pkg" ] || continue
-              test -n "$(find "$arch_dir" -maxdepth 1 -type f -name "${pkg}-*.apk" -print -quit)" \
-                || { echo "::error::Expected ${pkg}-*.apk not found in ${arch_dir}"; exit 1; }
-            done
-
-            # On non-deploy runs, verify local packages.adb, SHA256SUMS, and public key
-            if [ "$deploy" != "true" ]; then
-              test -f "${arch_dir}/packages.adb"
-              test -f "${arch_dir}/SHA256SUMS"
-              (cd "$arch_dir" && sha256sum -c SHA256SUMS)
-              [ "$EVENT_NAME" = "pull_request" ] || test -f "${arch_dir}/public-key.pem"
-            fi
+          for pkg in "${req_pkgs[@]}"; do
+            [ -n "$pkg" ] || continue
+            test -n "$(find "$arch_dir" -maxdepth 1 -type f -name "${pkg}-*.apk" -print -quit)" \
+              || { echo "::error::Expected ${pkg}-*.apk not found in ${arch_dir}"; exit 1; }
           done
 
-          # Merge live feed, prune old versions, re-sign packages.adb, and render Pages HTML
-          if [ "$deploy" = "true" ]; then
-            ./scripts/publish-feed.sh \
-              --dist-dir dist \
-              --public-dir public \
-              --upstream-base-url "$PAGES_BASE_URL"
-            find public -maxdepth 3 | sort
-            echo "published=true" >> "$GITHUB_OUTPUT"
+          # On non-deploy runs, verify local packages.adb, SHA256SUMS, and public key
+          if [ "$deploy" != "true" ]; then
+            test -f "${arch_dir}/packages.adb"
+            test -f "${arch_dir}/SHA256SUMS"
+            (cd "$arch_dir" && sha256sum -c SHA256SUMS)
+            [ "$EVENT_NAME" = "pull_request" ] || test -f "${arch_dir}/public-key.pem"
+            echo "upload_artifacts=false" >> "$GITHUB_OUTPUT"
           else
-            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo "upload_artifacts=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # Upload built .apk artifacts and SDK host apk binary for the Pages staging job
+      - name: Upload built APK artifacts
+        if: steps.compile.outputs.upload_artifacts == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: apk-dist-${{ matrix.openwrt_version }}-${{ matrix.cpu_arch }}
+          path: dist
+          retention-days: 1
+
+      - name: Upload host apk binary
+        if: steps.compile.outputs.upload_artifacts == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: apk-host-${{ matrix.openwrt_version }}-${{ matrix.cpu_arch }}
+          path: .build/sdk/*/*/sdk/staging_dir/host/bin/apk
+          retention-days: 1
+
+  # Merge all matrix build outputs with the live feed, prune old versions, sign indexes, and stage Pages
+  stage:
+    name: Stage OpenWrt APK v3 Feed
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name != 'pull_request' && inputs.deploy_pages != false }}
+    runs-on: ubuntu-latest
+    environment: github-pages
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v6
+
+      - name: Download built APK artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: apk-dist-*
+          merge-multiple: true
+          path: dist
+
+      - name: Download host apk binary
+        uses: actions/download-artifact@v8
+        with:
+          pattern: apk-host-*
+          merge-multiple: true
+          path: .host-tools
+
+      - name: Merge live feed, sign indexes, and stage Pages
+        id: publish
+        env:
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+          APK_SIGNING_PRIVATE_KEY: ${{ secrets.APK_SIGNING_PRIVATE_KEY }}
+        run: |
+          mkdir -p dist .host-tools
+          if [ -z "$(find dist -type f -name '*.apk' -print -quit)" ]; then
+            echo "No built .apk artifacts from matrix; skipping GitHub Pages staging."
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Locate the downloaded host apk v3 binary and ensure it is executable
+          apk_bin="$(find .host-tools -type f -name apk -print -quit)"
+          test -n "$apk_bin" || { echo "::error::Host apk v3 binary not found in downloaded artifacts"; exit 1; }
+          chmod +x "$apk_bin"
+
+          # Write ECDSA signing key for packages.adb index signing
+          mkdir -p keys
+          (
+            umask 077
+            printf '%s\n' "$APK_SIGNING_PRIVATE_KEY" | tr -d '\r' > keys/private-key.pem
+          )
+          test -s keys/private-key.pem
+
+          # Merge live feed, prune old versions, re-sign packages.adb, and render Pages HTML
+          ./scripts/publish-feed.sh \
+            --dist-dir dist \
+            --public-dir public \
+            --apk-bin "$apk_bin" \
+            --upstream-base-url "$PAGES_BASE_URL"
+          find public -maxdepth 3 | sort
+          echo "published=true" >> "$GITHUB_OUTPUT"
 
       # Upload staged public/ directory as a GitHub Pages artifact for the deploy job
       - name: Upload Pages artifact
-        if: steps.stage.outputs.published == 'true'
+        if: steps.publish.outputs.published == 'true'
         uses: actions/upload-pages-artifact@v5
         with:
           path: public
@@ -201,8 +285,8 @@ jobs:
   # Deploy the staged APK v3 repository and HTML indexes to GitHub Pages
   deploy:
     name: Deploy to GitHub Pages
-    needs: build-and-stage
-    if: needs.build-and-stage.outputs.published == 'true'
+    needs: stage
+    if: needs.stage.outputs.published == 'true'
     runs-on: ubuntu-latest
     permissions:
       pages: write

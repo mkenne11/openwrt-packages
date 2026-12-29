@@ -13,6 +13,8 @@ source "${SCRIPT_DIR}/common.sh"
 
 # Default build configuration (OPENWRT_VERSION/JOBS/VERBOSE may be overridden via env)
 TARGET_SPEC="$DEFAULT_TARGET"
+TARGET_EXPLICIT=0
+ARCH_SPEC=""
 TARGET=""
 SUBTARGET=""
 OPENWRT_VERSION="${OPENWRT_VERSION:-$DEFAULT_OPENWRT_VERSION}"
@@ -45,6 +47,7 @@ Usage:
 
 Options:
   -t, --target <target/subtarget>  mediatek/filogic (default) or mediatek/mt7622
+  -a, --arch <cpu_arch>            Router CPU architecture (e.g. aarch64_cortex-a53; resolves SDK target)
   -p, --package <name|all>         Comma-separated package(s) or 'all' (default: all)
   -o, --openwrt-version <ver>      OpenWrt release version (default: ${DEFAULT_OPENWRT_VERSION})
   -v, --version <pkg=ver,...>      Per-package version override (repeatable; 'latest' or explicit version)
@@ -60,7 +63,8 @@ parse_args() {
 	# Parse CLI flags
 	while [ $# -gt 0 ]; do
 		case "$1" in
-			-t|--target)          TARGET_SPEC="${2:?missing value for $1}"; shift 2 ;;
+			-t|--target)          TARGET_SPEC="${2:?missing value for $1}"; TARGET_EXPLICIT=1; shift 2 ;;
+			-a|--arch)            ARCH_SPEC="${2:?missing value for $1}"; shift 2 ;;
 			-p|--package)         PACKAGES_SPEC="${2:?missing value for $1}"; shift 2 ;;
 			-o|--openwrt-version) OPENWRT_VERSION="${2:?missing value for $1}"; shift 2 ;;
 			-v|--version)         parse_version_overrides "${2:?missing value for $1}" VERSION_OVERRIDES; shift 2 ;;
@@ -72,9 +76,23 @@ parse_args() {
 		esac
 	done
 
+	# Resolve representative SDK target when --arch is specified
+	if [ -n "$ARCH_SPEC" ]; then
+		local resolved_target target_arch
+		resolved_target="$(arch_to_target "$ARCH_SPEC")" \
+			|| die "Unsupported --arch '${ARCH_SPEC}' (add mapping in scripts/common.sh:arch_to_target)"
+		if [ "$TARGET_EXPLICIT" -eq 1 ]; then
+			target_arch="$(target_to_arch "$TARGET_SPEC" || true)"
+			[ "$target_arch" = "$ARCH_SPEC" ] \
+				|| die "Conflicting --target '${TARGET_SPEC}' (arch '${target_arch:-unknown}') and --arch '${ARCH_SPEC}'"
+		else
+			TARGET_SPEC="$resolved_target"
+		fi
+	fi
+
 	# Validate target/subtarget specification
 	target_to_arch "$TARGET_SPEC" >/dev/null \
-		|| die "Unsupported --target '${TARGET_SPEC}': only 'mediatek/filogic' and 'mediatek/mt7622' are supported"
+		|| die "Unsupported --target '${TARGET_SPEC}' (add mapping in scripts/common.sh:target_to_arch)"
 	TARGET="${TARGET_SPEC%%/*}"
 	SUBTARGET="${TARGET_SPEC#*/}"
 

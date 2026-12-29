@@ -74,6 +74,14 @@ target_to_arch() {
 	esac
 }
 
+# Map supported router CPU architectures to a representative OpenWrt SDK target/subtarget.
+arch_to_target() {
+	case "$1" in
+		aarch64_cortex-a53) printf 'mediatek/filogic\n' ;;
+		*) return 1 ;;
+	esac
+}
+
 # Discover all OpenWrt package directories (packages/<category>/<package>) under repo_root.
 discover_packages() {
 	local repo_root="$1"

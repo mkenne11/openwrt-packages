@@ -119,6 +119,44 @@ stage_artifacts() {
 	[ -f "$PUB_KEY" ] && cp -f "$PUB_KEY" "${PUBLIC_DIR}/public-key.pem"
 }
 
+# Discover previously published <series>/<arch> directories from the live Pages feed so
+# partial matrix builds or skipped cells do not drop existing feeds on Pages deployment.
+discover_upstream_feeds() {
+	[ -n "$UPSTREAM_BASE_URL" ] || return 0
+
+	local root_html="${TMP_DIR}/upstream-root.html" http_code
+	http_code="$(curl_http_code "${UPSTREAM_BASE_URL}/index.html" "$root_html")"
+	if [ "$http_code" != "200" ] || [ ! -s "$root_html" ]; then
+		return 0
+	fi
+
+	local -a upstream_series=() upstream_arches=()
+	local series arch series_html sums_probe
+	mapfile -t upstream_series < <(
+		sed -nE 's|.*href="([0-9]+\.[0-9]+)/".*|\1|p' "$root_html" | sort -u
+	)
+	for series in "${upstream_series[@]}"; do
+		[ -n "$series" ] || continue
+		series_html="${TMP_DIR}/upstream-${series}.html"
+		http_code="$(curl_http_code "${UPSTREAM_BASE_URL}/${series}/index.html" "$series_html")"
+		[ "$http_code" = "200" ] && [ -s "$series_html" ] || continue
+
+		mapfile -t upstream_arches < <(
+			sed -nE 's|.*href="([A-Za-z0-9][A-Za-z0-9._+-]*)/".*|\1|p' "$series_html" | sort -u
+		)
+		for arch in "${upstream_arches[@]}"; do
+			[ -n "$arch" ] || continue
+			[ -d "${PUBLIC_DIR}/${series}/${arch}" ] && continue
+			sums_probe="${TMP_DIR}/probe-${series}-${arch}.SHA256SUMS"
+			http_code="$(curl_http_code "${UPSTREAM_BASE_URL}/${series}/${arch}/SHA256SUMS" "$sums_probe")"
+			if [ "$http_code" = "200" ] && [ -s "$sums_probe" ]; then
+				log "Preserving existing upstream feed: ${series}/${arch}"
+				mkdir -p "${PUBLIC_DIR}/${series}/${arch}"
+			fi
+		done
+	done
+}
+
 # Download an upstream .apk, verify its SHA-256 and ECDSA signature, and move it into feed_dir.
 fetch_verified_upstream_apk() {
 	local upstream_url="$1" fname="$2" expected_sha="$3" feed_dir="$4"
@@ -365,8 +403,9 @@ main() {
 		cp -f "$PUB_KEY" "${KEYS_DIR}/public-key.pem"
 	fi
 
-	# Copy newly built artifacts and discover major.minor OpenWrt series directories
+	# Copy newly built artifacts, preserve skipped upstream feeds, and discover series directories
 	stage_artifacts
+	discover_upstream_feeds
 
 	local -a series_list=() arch_list=()
 	mapfile -t series_list < <(
